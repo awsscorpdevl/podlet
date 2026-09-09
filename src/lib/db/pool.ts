@@ -1,4 +1,14 @@
-import { Pool } from "pg"
+import { Pool, types } from "pg"
+
+// Every "timestamp" (no tz) column orchestration's table sync creates
+// (expiresAt, sentAt, ...) is populated with absolute-UTC values computed
+// on the JS side, but Postgres's wire protocol strips timezone info for
+// that type - node-postgres's default parser then reads it back using
+// this process's OS-local timezone, which is only correct if this process
+// happens to run in UTC. OID 1114 is "timestamp without time zone"; force
+// it to parse as UTC so expiry/cooldown comparisons against `new Date()`
+// stay correct regardless of the host machine's timezone.
+types.setTypeParser(1114, (value) => new Date(value + "Z"))
 
 // One pool for the whole pod's lifetime - a pod only ever talks to the one
 // database it was started for (the connection string is handed to it at

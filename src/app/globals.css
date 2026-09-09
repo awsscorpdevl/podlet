@@ -39,6 +39,27 @@
   --color-popover: var(--popover);
   --color-card-foreground: var(--card-foreground);
   --color-card: var(--card);
+  --color-public-bg: var(--public-bg);
+  --color-public-surface: var(--public-surface);
+  --color-public-surface-soft: var(--public-surface-soft);
+  --color-public-border: var(--public-border);
+  --color-public-text: var(--public-text);
+  --color-public-muted: var(--public-muted);
+  --color-public-primary: var(--public-primary);
+  --color-public-primary-strong: var(--public-primary-strong);
+  --color-public-primary-soft: var(--public-primary-soft);
+  --color-admin-bg: var(--admin-bg);
+  --color-admin-surface: var(--admin-surface);
+  --color-admin-surface-soft: var(--admin-surface-soft);
+  --color-admin-border: var(--admin-border);
+  --color-admin-text: var(--admin-text);
+  --color-admin-muted: var(--admin-muted);
+  --color-admin-primary: var(--admin-primary);
+  --color-admin-primary-strong: var(--admin-primary-strong);
+  --color-admin-primary-soft: var(--admin-primary-soft);
+  --color-admin-accent: var(--admin-accent);
+  --color-admin-accent-soft: var(--admin-accent-soft);
+  --color-admin-on-primary: var(--admin-on-primary);
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
@@ -81,6 +102,31 @@
   --sidebar-accent-foreground: oklch(0.205 0 0);
   --sidebar-border: oklch(0.922 0 0);
   --sidebar-ring: oklch(0.708 0 0);
+
+  /* Public website theme tokens */
+  --public-bg: #f8fdf9;
+  --public-surface: #ffffff;
+  --public-surface-soft: #ecfdf3;
+  --public-border: #d1fae5;
+  --public-text: #0f172a;
+  --public-muted: #475569;
+  --public-primary: #059669;
+  --public-primary-strong: #047857;
+  --public-primary-soft: #d1fae5;
+
+  /* Admin dashboard theme tokens */
+  --admin-bg: #f8fafc;
+  --admin-surface: #ffffff;
+  --admin-surface-soft: #f1f5f9;
+  --admin-border: #e2e8f0;
+  --admin-text: #0f172a;
+  --admin-muted: #475569;
+  --admin-primary: #059669;
+  --admin-primary-strong: #047857;
+  --admin-primary-soft: #d1fae5;
+  --admin-accent: #d97706;
+  --admin-accent-soft: #fef3c7;
+  --admin-on-primary: #ffffff;
 }
 
 .dark {
@@ -115,6 +161,29 @@
   --sidebar-accent-foreground: oklch(0.985 0 0);
   --sidebar-border: oklch(1 0 0 / 10%);
   --sidebar-ring: oklch(0.556 0 0);
+
+  --public-bg: #0b1220;
+  --public-surface: #111827;
+  --public-surface-soft: #172033;
+  --public-border: #1f2937;
+  --public-text: #f8fafc;
+  --public-muted: #94a3b8;
+  --public-primary: #34d399;
+  --public-primary-strong: #10b981;
+  --public-primary-soft: #064e3b;
+
+  --admin-bg: #0b1220;
+  --admin-surface: #111827;
+  --admin-surface-soft: #172033;
+  --admin-border: #1f2937;
+  --admin-text: #f8fafc;
+  --admin-muted: #94a3b8;
+  --admin-primary: #34d399;
+  --admin-primary-strong: #10b981;
+  --admin-primary-soft: #064e3b;
+  --admin-accent: #f59e0b;
+  --admin-accent-soft: #7c2d12;
+  --admin-on-primary: #f8fafc;
 }
 
 @layer base {

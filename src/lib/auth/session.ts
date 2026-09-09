@@ -1,0 +1,53 @@
+import { randomBytes } from "node:crypto"
+import { getRedisIfReady } from "../cache/redis-client"
+
+export interface SessionData {
+  userId: string
+  email: string
+  createdAt: string
+}
+
+const SESSION_KEY_PREFIX = "podlet:session:"
+export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7 // 7 days
+export const SESSION_COOKIE_NAME = "podlet_session"
+
+// Sessions live only in Redis - there's no Postgres fallback table for
+// them. Unlike SchemaCache (where a down Redis just means "skip the warm
+// start"), a down Redis here means auth genuinely can't work: callers
+// should surface this as a clear 503, not a confusing "invalid session".
+export class SessionStoreUnavailableError extends Error {
+  constructor() {
+    super("Session store (Redis) is not connected - cannot create or read sessions.")
+    this.name = "SessionStoreUnavailableError"
+  }
+}
+
+async function requireRedis() {
+  const redis = await getRedisIfReady()
+  if (!redis) throw new SessionStoreUnavailableError()
+  return redis
+}
+
+export async function createSession(data: Omit<SessionData, "createdAt">): Promise<string> {
+  const redis = await requireRedis()
+  const sessionId = randomBytes(32).toString("hex")
+  const session: SessionData = { ...data, createdAt: new Date().toISOString() }
+  await redis.set(SESSION_KEY_PREFIX + sessionId, JSON.stringify(session), "EX", SESSION_TTL_SECONDS)
+  return sessionId
+}
+
+export async function getSession(sessionId: string): Promise<SessionData | null> {
+  const redis = await requireRedis()
+  const raw = await redis.get(SESSION_KEY_PREFIX + sessionId)
+  if (!raw) return null
+  try {
+    return JSON.parse(raw) as SessionData
+  } catch {
+    return null
+  }
+}
+
+export async function destroySession(sessionId: string): Promise<void> {
+  const redis = await requireRedis()
+  await redis.del(SESSION_KEY_PREFIX + sessionId)
+}

@@ -1,5 +1,6 @@
 import type { Pool } from "pg"
 import { getRedisIfReady } from "../cache/redis-client"
+import { SchemaIntrospectionQuery } from "../db-query/schema-introspection-query"
 import { deserializeSchema, serializeSchema } from "./types"
 import type { ColumnSchema, DatabaseSchema, RelationSchema, TableSchema } from "./types"
 
@@ -9,13 +10,6 @@ const REDIS_KEY = "podlet:schema"
 // canvas re-syncs the table shape without anything telling this pod to
 // reload.
 const REDIS_TTL_SECONDS = 60 * 60
-
-// Postgres prints an identifier's ::regclass::text form pre-quoted whenever
-// the name needs it (mixed case, etc.) - e.g. `"UserOtp"` as a literal
-// string, quotes included. Strip them so callers get the plain table name.
-function unquote(identifier: string): string {
-  return identifier.replace(/^"|"$/g, "")
-}
 
 /**
  * Introspects the connected Postgres database directly - table names,
@@ -29,8 +23,11 @@ function unquote(identifier: string): string {
  */
 export class SchemaCache {
   private schema: DatabaseSchema | null = null
+  private readonly query: SchemaIntrospectionQuery
 
-  constructor(private readonly pool: Pool) {}
+  constructor(pool: Pool) {
+    this.query = new SchemaIntrospectionQuery(pool)
+  }
 
   async load(): Promise<DatabaseSchema> {
     const cached = await this.loadFromRedis()
@@ -40,10 +37,10 @@ export class SchemaCache {
     }
 
     const [columns, primaryKeys, uniques, relations] = await Promise.all([
-      this.loadColumns(),
-      this.loadPrimaryKeys(),
-      this.loadUniques(),
-      this.loadRelations(),
+      this.query.loadColumns(),
+      this.query.loadPrimaryKeys(),
+      this.query.loadUniques(),
+      this.query.loadRelations(),
     ])
 
     const tables = new Map<string, TableSchema>()
@@ -69,7 +66,7 @@ export class SchemaCache {
   // never an error. A corrupt cached value is treated the same way: fall
   // through to a real introspection rather than throwing.
   private async loadFromRedis(): Promise<DatabaseSchema | null> {
-    const redis = getRedisIfReady()
+    const redis = await getRedisIfReady()
     if (!redis) return null
     try {
       const raw = await redis.get(REDIS_KEY)
@@ -84,7 +81,7 @@ export class SchemaCache {
   // result by the time this is called, so a failure here just means the
   // next pod restart re-introspects instead of getting a warm start.
   private async saveToRedis(schema: DatabaseSchema): Promise<void> {
-    const redis = getRedisIfReady()
+    const redis = await getRedisIfReady()
     if (!redis) return
     try {
       await redis.set(REDIS_KEY, JSON.stringify(serializeSchema(schema)), "EX", REDIS_TTL_SECONDS)
@@ -102,72 +99,5 @@ export class SchemaCache {
 
   getTable(tableName: string): TableSchema | undefined {
     return this.getSchema().tables.get(tableName)
-  }
-
-  private async loadColumns() {
-    const result = await this.pool.query<{
-      table_name: string
-      column_name: string
-      data_type: string
-      is_nullable: string
-    }>(
-      `SELECT table_name, column_name, data_type, is_nullable
-       FROM information_schema.columns
-       WHERE table_schema = 'public'
-       ORDER BY table_name, ordinal_position`
-    )
-    return result.rows
-  }
-
-  private async loadPrimaryKeys(): Promise<Set<string>> {
-    const result = await this.pool.query<{ table_name: string; column_name: string }>(
-      `SELECT tc.table_name, kcu.column_name
-       FROM information_schema.table_constraints tc
-       JOIN information_schema.key_column_usage kcu
-         ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
-       WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = 'public'`
-    )
-    return new Set(result.rows.map((row) => `${row.table_name}.${row.column_name}`))
-  }
-
-  private async loadUniques(): Promise<Set<string>> {
-    const result = await this.pool.query<{ table_name: string; column_name: string }>(
-      `SELECT tc.table_name, kcu.column_name
-       FROM information_schema.table_constraints tc
-       JOIN information_schema.key_column_usage kcu
-         ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
-       WHERE tc.constraint_type = 'UNIQUE' AND tc.table_schema = 'public'`
-    )
-    return new Set(result.rows.map((row) => `${row.table_name}.${row.column_name}`))
-  }
-
-  // Same pg_constraint approach as orchestration-backend's
-  // ClientTableSyncService.getPhysicalDependents, just without a WHERE
-  // scoping it to one table - this wants every relation in the database at
-  // once. Single-column foreign keys only, matching what orchestration's
-  // canvas can actually produce.
-  private async loadRelations(): Promise<RelationSchema[]> {
-    const result = await this.pool.query<{
-      table_name: string
-      column_name: string
-      references_table: string
-      references_column: string
-    }>(
-      `SELECT
-         conrelid::regclass::text AS table_name,
-         a.attname AS column_name,
-         confrelid::regclass::text AS references_table,
-         af.attname AS references_column
-       FROM pg_constraint c
-       JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
-       JOIN pg_attribute af ON af.attrelid = c.confrelid AND af.attnum = c.confkey[1]
-       WHERE c.contype = 'f'`
-    )
-    return result.rows.map((row) => ({
-      tableName: unquote(row.table_name),
-      columnName: row.column_name,
-      referencesTable: unquote(row.references_table),
-      referencesColumn: row.references_column,
-    }))
   }
 }

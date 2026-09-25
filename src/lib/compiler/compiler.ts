@@ -1,1170 +1,1393 @@
-import { Keyword } from "./keywords"
+// Compiler v2 (restarted again) - Tokenizer -> Parser -> CodeGeneration
+// for a flat clause language, no wrapper around the whole chunk:
+//
+//   FROM(AcademicClass AS AC),
+//   LOOKUP(AC.id = Students.academicClassId) AS S,
+//   SELECT({{permittedFields}}),
+//   CONDITION({{roleCondition}} AND S.studentId = {{userId}} AND AC.id = {{academicClassId}})
+//
+// FROM declares the base table + alias (exactly one, must come first).
+// LOOKUP(anchorAlias.column = newTable.column) AS alias reads like a
+// VLOOKUP: the left side must already be a declared alias; the right
+// side names a fresh table (its real name) and the column being
+// matched on it; "AS alias" names that fresh table going forward -
+// once something has an alias, everything below only ever refers to it
+// by that alias.
+// SELECT and CONDITION each accept either their literal form, or a
+// single "{{name}}" variable whose resolved *text* is parsed with that
+// exact same grammar - a dynamic SELECT list or a dynamic condition are
+// both just "the same language, value known later" rather than a
+// different mechanism.
+// Every "{{name}}" here (this rebuild has no declared "input"/"system"
+// split yet) is resolved from one trusted systemContext and is always
+// required - a missing value throws rather than silently becoming
+// "no restriction," since several of these (permittedFields,
+// roleCondition) are permission-shaping.
 
-// =====================================================================
-// 1. BACKEND CHUNK
-// The high-level, human-friendly shape of a backend, as stored (raw) in
-// fakeDb.chunks - a universal query: what to do (op), which table
-// (from), an optional column list (fields), an optional condition tree
-// (where), and an optional row limit. A ref in a where/join.on/sort/
-// limit/page expression is one of two things, told apart by its own
-// syntax (never by whether a name happens to be declared), so a column
-// and a variable can share the same name with no ambiguity:
-//   - "$$name" (double "$") -> the variable declared as "name" in
-//     `variables`. A plain name (no leading "_") is required -
-//     CodeGeneration rejects the request if it's missing or doesn't
-//     match the declared type. A leading "_" (e.g. "$$_limit") makes it
-//     optional instead: missing just means "skip this clause" (drop the
-//     whole WHERE for a missing where-operand; skip LIMIT/OFFSET/ORDER
-//     BY for a missing limit/page/sort).
-//   - any other single-"$" name (e.g. "$status") -> a column reference.
-// =====================================================================
+// ---------------------------------------------------------------------
+// 1. TOKENIZER
 
-// One declared variable - e.g. { type: "int", name: "_limit", assign:
-// "input", default: 10 }. "assign" is either the sentinel "input" (read
-// from the request, looked up by `name` minus a leading "_") or any
-// other value, used as-is as a constant, completely independent of the
-// request (e.g. { type: "int", name: "_page", assign: 1 } always means
-// page 1, no matter what the caller sends). "default" only matters when
-// assign is "input" and the request didn't send a value - it's used
-// instead of "reject"/"skip" for that case.
-export interface VariableDeclaration {
-  type: string
-  name: string
-  assign: unknown
-  default?: unknown
-}
-
-export interface UniversalQueryChunk {
-  id?: string
-  version?: number
-  // Every value this chunk reads from the request - e.g.
-  // [{ type: "string", name: "userId", assign: "input" }] - so
-  // "$$userId"/"$$_limit" in where/join.on/sort/limit/page are trusted as
-  // those values instead of columns. A name with no leading "_" is
-  // required; a leading "_" makes it optional (see the file-level
-  // comment above for what "optional" means for each clause).
-  variables?: VariableDeclaration[]
-  op: string
-  from: string
-  fields?: string[]
-  join?: { table: string; on: Record<string, unknown> }
-  where?: Record<string, unknown>
-  // Either a fixed list of sort keys, applied in order ("direction"
-  // defaults to "asc" when omitted) - or a "$$name" ref to a declared
-  // "object"-typed variable (a field->direction map, e.g.
-  // { name: "asc" }).
-  sort?: Array<{ field: string; direction?: string }> | string
-  // Either a literal ("limit": 20) or a "$$name" ref to a declared
-  // "int"-typed variable, resolved once real request values are
-  // available, at CodeGeneration time.
-  limit?: number | string
-  // Page number (1-based). Requires `limit`, since a page needs a page
-  // size to turn into a row offset: offset = (page - 1) * limit.
-  page?: number | string
-  // A "$$name" ref to a declared "object"-typed variable - same
-  // allowlist-of-fields shape as sort, but instead of {field: direction}
-  // each entry is {field: term}, ANDed together into a partial,
-  // case-insensitive ("ILIKE '%term%'") match per field.
-  search?: string
-}
-
-// =====================================================================
-// 2. TOKENIZER
-// Chunk -> Token[]. Walks the chunk (already a JS object, not raw text)
-// and emits a flat, ordered stream of tokens. Nesting inside `where`
-// isn't lost - EXPR_START/EXPR_END bracket each expression node, the
-// same way parentheses would in real source text, so the Parser can
-// still reconstruct the tree from a flat list.
-// =====================================================================
-
-type TokenType =
-  | "QUERY_OP"
-  | "FROM"
-  | "VARIABLES"
-  | "FIELDS"
-  | "SORT"
-  | "SEARCH"
-  | "LIMIT"
-  | "PAGE"
-  | "JOIN_START"
-  | "JOIN_TABLE"
-  | "JOIN_END"
-  | "EXPR_START"
-  | "EXPR_END"
-  | "EXPR_OP"
-  | "REF"
-  | "LITERAL"
+type TokenType = "LPAREN" | "RPAREN" | "COMMA" | "DOT" | "COLON" | "EQUALS" | "STAR" | "IDENT" | "VARIABLE" | "NUMBER" | "STRING" | "EOF"
 
 interface Token {
   type: TokenType
-  value?: unknown
+  value?: string | number
 }
 
-// Basic/structural validation - is the raw chunk well-formed enough to
-// even tokenize (right fields present, right JS types)? Kept separate
-// from Tokenizer itself so the "what does a well-formed chunk look like"
-// rules are readable on their own, independent of the tokenizing logic
-// that uses them.
-class TokenizerValidator {
-  // Every key a chunk/expression/join is allowed to have. Anything else
-  // is almost certainly a typo ("wehre" instead of "where") rather than
-  // a deliberate extra field, and a typo'd *optional* key would
-  // otherwise fail silently - the feature it names just never happens,
-  // with no error at all - so this is the one check that catches that.
-  private static readonly CHUNK_KEYS: string[] = [
-    Keyword.property.id,
-    Keyword.property.version,
-    Keyword.property.variables,
-    Keyword.property.op,
-    Keyword.property.from,
-    Keyword.property.fields,
-    Keyword.property.join,
-    Keyword.property.where,
-    Keyword.property.sort,
-    Keyword.property.search,
-    Keyword.property.limit,
-    Keyword.property.page,
-  ]
+class TokenizerV2 {
+  private pos = 0
+  private source = ""
 
-  private static readonly EXPRESSION_KEYS: string[] = [
-    Keyword.property.op,
-    Keyword.property.left,
-    Keyword.property.right,
-  ]
-
-  private static readonly JOIN_KEYS: string[] = [Keyword.property.table, Keyword.property.on]
-
-  private static readonly SORT_KEYS: string[] = [Keyword.property.field, Keyword.property.direction]
-
-  private static readonly VARIABLE_KEYS: string[] = [
-    Keyword.property.type,
-    Keyword.property.name,
-    Keyword.property.assign,
-    Keyword.property.default,
-  ]
-
-  protected validateQuery(query: UniversalQueryChunk): void {
-    this.assertKnownKeys(query as unknown as Record<string, unknown>, TokenizerValidator.CHUNK_KEYS, "chunk")
-    this.assertNonEmptyString(query.op, "chunk.op")
-    this.assertNonEmptyString(query.from, "chunk.from")
-    if (query.variables) {
-      this.validateVariables(query.variables)
-    }
-    if (query.fields) {
-      if (query.fields.length === 0) {
-        throw new Error("Tokenizer error: chunk.fields, if present, must not be empty")
+  tokenize(source: string): Token[] {
+    this.source = source
+    this.pos = 0
+    const tokens: Token[] = []
+    for (;;) {
+      this.skipWhitespace()
+      if (this.pos >= this.source.length) {
+        tokens.push({ type: "EOF" })
+        return tokens
       }
-      query.fields.forEach((field, i) => this.assertNonEmptyString(field, `chunk.fields[${i}]`))
-    }
-    if (query.sort) {
-      if (typeof query.sort === "string") {
-        this.assertVariableRefString(query.sort, "chunk.sort")
-      } else {
-        this.validateSort(query.sort)
-      }
-    }
-    if (query.search) {
-      this.assertVariableRefString(query.search, "chunk.search")
-    }
-    if (typeof query.limit !== "undefined") {
-      this.assertScalarOrVariableRef(query.limit, "chunk.limit", 0)
-    }
-    if (typeof query.page !== "undefined") {
-      this.assertScalarOrVariableRef(query.page, "chunk.page", 1)
-      if (typeof query.limit === "undefined") {
-        throw new Error("Tokenizer error: chunk.page requires chunk.limit (a page needs a page size)")
-      }
-    }
-    if (query.join) {
-      this.assertKnownKeys(query.join as unknown as Record<string, unknown>, TokenizerValidator.JOIN_KEYS, "chunk.join")
-      this.assertNonEmptyString(query.join.table, "chunk.join.table")
-      if (!query.join.on) {
-        throw new Error("Tokenizer error: chunk.join.on is required when chunk.join is present")
-      }
+      tokens.push(this.nextToken())
     }
   }
 
-  protected validateExpressionNode(node: Record<string, unknown>): void {
-    this.assertKnownKeys(node, TokenizerValidator.EXPRESSION_KEYS, "expression")
-    if (typeof node[Keyword.property.op] === "undefined") {
-      throw new Error('Tokenizer error: expression is missing "op"')
-    }
-    if (typeof node[Keyword.property.left] === "undefined" || typeof node[Keyword.property.right] === "undefined") {
-      throw new Error('Tokenizer error: expression is missing "left" or "right"')
+  private skipWhitespace(): void {
+    while (this.pos < this.source.length && /\s/.test(this.source[this.pos])) {
+      this.pos++
     }
   }
 
-  protected validateSort(sort: Array<{ field: string; direction?: string }>): void {
-    if (sort.length === 0) {
-      throw new Error("Tokenizer error: chunk.sort, if present, must not be empty")
+  private nextToken(): Token {
+    const ch = this.source[this.pos]
+
+    if (ch === "(") {
+      this.pos++
+      return { type: "LPAREN" }
     }
-    sort.forEach((entry, i) => {
-      this.assertKnownKeys(entry as unknown as Record<string, unknown>, TokenizerValidator.SORT_KEYS, `chunk.sort[${i}]`)
-      this.assertNonEmptyString(entry.field, `chunk.sort[${i}].field`)
-      if (typeof entry.direction !== "undefined" && typeof entry.direction !== "string") {
-        throw new Error(`Tokenizer error: chunk.sort[${i}].direction must be a string, got ${JSON.stringify(entry.direction)}`)
+    if (ch === ")") {
+      this.pos++
+      return { type: "RPAREN" }
+    }
+    if (ch === ",") {
+      this.pos++
+      return { type: "COMMA" }
+    }
+    if (ch === ".") {
+      this.pos++
+      return { type: "DOT" }
+    }
+    if (ch === ":") {
+      this.pos++
+      return { type: "COLON" }
+    }
+    if (ch === "=") {
+      this.pos++
+      return { type: "EQUALS" }
+    }
+    if (ch === "*") {
+      this.pos++
+      return { type: "STAR" }
+    }
+    if (ch === "{" && this.source[this.pos + 1] === "{") {
+      this.pos += 2
+      const name = this.readIdentChars()
+      if (name.length === 0) {
+        throw new Error(`expected a name after "{{" at position ${this.pos}`)
       }
-    })
-  }
-
-  // "assign" being an array (rather than "input" or a constant) means
-  // this variable is a container (sorting/filter) whose only allowed
-  // field names are these nested declarations - so the same shape rules
-  // apply recursively, one level of nesting at a time.
-  protected validateVariables(variables: VariableDeclaration[], label = "chunk.variables"): void {
-    if (variables.length === 0) {
-      throw new Error(`Tokenizer error: ${label}, if present, must not be empty`)
-    }
-    const seen = new Set<string>()
-    variables.forEach((entry, i) => {
-      this.assertKnownKeys(entry as unknown as Record<string, unknown>, TokenizerValidator.VARIABLE_KEYS, `${label}[${i}]`)
-      this.assertNonEmptyString(entry.name, `${label}[${i}].name`)
-      this.assertNonEmptyString(entry.type, `${label}[${i}].type`)
-      if (typeof entry.assign === "undefined") {
-        throw new Error(`Tokenizer error: ${label}[${i}].assign is required`)
+      if (this.source[this.pos] !== "}" || this.source[this.pos + 1] !== "}") {
+        throw new Error(`expected "}}" to close variable "{{${name}" at position ${this.pos}`)
       }
-      if (seen.has(entry.name)) {
-        throw new Error(`Tokenizer error: ${label} has a duplicate name "${entry.name}"`)
-      }
-      seen.add(entry.name)
-      if (Array.isArray(entry.assign)) {
-        this.validateVariables(entry.assign as VariableDeclaration[], `${label}[${i}].assign`)
-      }
-    })
+      this.pos += 2
+      return { type: "VARIABLE", value: name }
+    }
+    if (ch === '"' || ch === "'") {
+      return this.readString(ch)
+    }
+    if (/[a-zA-Z_]/.test(ch)) {
+      return { type: "IDENT", value: this.readIdentChars() }
+    }
+    if (/[0-9]/.test(ch)) {
+      return this.readNumber()
+    }
+
+    throw new Error(`unexpected character "${ch}" at position ${this.pos}`)
   }
 
-  protected validateRefPath(path: string): void {
-    if (path.length === 0) {
-      throw new Error('Tokenizer error: ref must have a path after "$" (got just "$")')
+  private readString(quote: string): Token {
+    this.pos++
+    let value = ""
+    while (this.pos < this.source.length && this.source[this.pos] !== quote) {
+      value += this.source[this.pos]
+      this.pos++
     }
+    if (this.pos >= this.source.length) {
+      throw new Error(`unterminated string literal starting at position ${this.pos - value.length - 1}`)
+    }
+    this.pos++
+    return { type: "STRING", value }
   }
 
-  // limit/page can either be a literal integer (checked now, at compile
-  // time) or a "$$name" variable ref (its actual value isn't known until
-  // a request comes in, so it's re-checked in CodeGeneration instead).
-  private assertScalarOrVariableRef(value: number | string, label: string, min: number): void {
-    if (typeof value === "string") {
-      this.assertVariableRefString(value, label)
-      return
+  private readIdentChars(): string {
+    let value = ""
+    while (this.pos < this.source.length && /[a-zA-Z0-9_]/.test(this.source[this.pos])) {
+      value += this.source[this.pos]
+      this.pos++
     }
-    if (!Number.isInteger(value) || value < min) {
-      throw new Error(`Tokenizer error: ${label} must be an integer >= ${min}, got ${value}`)
-    }
+    return value
   }
 
-  private assertVariableRefString(value: string, label: string): void {
-    if (!value.startsWith("$$") || value.length === "$$".length) {
-      throw new Error(`Tokenizer error: ${label} must be a "$$name" variable ref, got ${JSON.stringify(value)}`)
+  private readNumber(): Token {
+    let value = ""
+    while (this.pos < this.source.length && /[0-9]/.test(this.source[this.pos])) {
+      value += this.source[this.pos]
+      this.pos++
     }
-  }
-
-  private assertNonEmptyString(value: unknown, label: string): void {
-    if (typeof value !== "string" || value.length === 0) {
-      throw new Error(`Tokenizer error: ${label} must be a non-empty string, got ${JSON.stringify(value)}`)
-    }
-  }
-
-  private assertKnownKeys(obj: Record<string, unknown>, allowed: string[], label: string): void {
-    for (const key of Object.keys(obj)) {
-      if (!allowed.includes(key)) {
-        throw new Error(`Tokenizer error: unknown key "${key}" in ${label} (expected one of: ${allowed.join(", ")})`)
-      }
-    }
+    return { type: "NUMBER", value: Number(value) }
   }
 }
 
-class Tokenizer extends TokenizerValidator {
-  // Populated before any operand is tokenized, so tokenizeOperand can
-  // tell a declared variable name apart from a column reference. Only
-  // the name needs to be known here - what a name resolves to is
-  // CodeGeneration's concern.
-  private variables: Set<string> = new Set()
+// ---------------------------------------------------------------------
+// 2. PARSER
 
-  // A nested declaration (found via an "assign" that's itself an array -
-  // sorting/filter's field allowlist) is just as "$$"-referenceable as a
-  // top-level one - e.g. "_filter"'s nested "_academicClassId" is what a
-  // WHERE clause's "$$_academicClassId" resolves through, no separate
-  // top-level duplicate needed. Two different containers are still free
-  // to nest the *same* name only if they agree on what it means - give
-  // each container its own non-overlapping field names to sidestep that
-  // entirely.
-  private static collectNames(variables: VariableDeclaration[]): Set<string> {
-    const names = new Set<string>()
-    for (const v of variables) {
-      names.add(v.name)
-      if (Array.isArray(v.assign)) {
-        for (const nested of Tokenizer.collectNames(v.assign as VariableDeclaration[])) {
-          names.add(nested)
-        }
-      }
-    }
-    return names
-  }
-
-  tokenize(query: UniversalQueryChunk): Token[] {
-    this.validateQuery(query)
-    this.variables = Tokenizer.collectNames(query.variables ?? [])
-
-    const tokens: Token[] = [
-      { type: "QUERY_OP", value: query.op },
-      { type: "FROM", value: query.from },
-    ]
-
-    if (query.variables) {
-      tokens.push({ type: "VARIABLES", value: query.variables })
-    }
-    if (query.fields) {
-      tokens.push({ type: "FIELDS", value: query.fields })
-    }
-    if (query.join) {
-      // The ON condition is tokenized exactly like a WHERE expression -
-      // it's the same "condition tree" concept, just used to relate two
-      // tables instead of filtering rows.
-      tokens.push(
-        { type: "JOIN_START" },
-        { type: "JOIN_TABLE", value: query.join.table },
-        ...this.tokenizeExpression(query.join.on),
-        { type: "JOIN_END" }
-      )
-    }
-    if (query.where) {
-      tokens.push(...this.tokenizeExpression(query.where))
-    }
-    if (query.sort) {
-      // A fixed list is used as-is; a "$$name" ref resolves to a
-      // declared "object"-typed variable, same mechanism as limit/page.
-      tokens.push({
-        type: "SORT",
-        value: typeof query.sort === "string" ? this.tokenizeVariableRef(query.sort) : query.sort,
-      })
-    }
-    if (query.search) {
-      tokens.push({ type: "SEARCH", value: this.tokenizeVariableRef(query.search) })
-    }
-    if (typeof query.limit !== "undefined") {
-      tokens.push({ type: "LIMIT", value: this.tokenizeScalar(query.limit) })
-    }
-    if (typeof query.page !== "undefined") {
-      tokens.push({ type: "PAGE", value: this.tokenizeScalar(query.page) })
-    }
-
-    return tokens
-  }
-
-  // Same literal-vs-ref split as tokenizeOperand, minus the "could be a
-  // nested expression" case - limit/page are always a plain number or a
-  // "$$name" variable ref, never a condition tree.
-  private tokenizeScalar(value: number | string): ScalarRef {
-    if (typeof value === "string") {
-      return this.tokenizeVariableRef(value)
-    }
-    return { kind: "literal", value }
-  }
-
-  // "$$name" -> the variable declared as name - checked against
-  // `variables` right here, same as tokenizeOperand does, so an
-  // undeclared name is caught at tokenize time, not at request time.
-  private tokenizeVariableRef(value: string): { kind: "variable"; name: string } {
-    const name = value.slice(2)
-    this.validateRefPath(name)
-    if (!this.variables.has(name)) {
-      throw new Error(`Tokenizer error: "$$${name}" is not declared in chunk.variables`)
-    }
-    return { kind: "variable", name }
-  }
-
-  private tokenizeExpression(node: Record<string, unknown>): Token[] {
-    this.validateExpressionNode(node)
-
-    return [
-      { type: "EXPR_START" },
-      { type: "EXPR_OP", value: node[Keyword.property.op] },
-      ...this.tokenizeOperand(node[Keyword.property.left]),
-      ...this.tokenizeOperand(node[Keyword.property.right]),
-      { type: "EXPR_END" },
-    ]
-  }
-
-  private tokenizeOperand(operand: unknown): Token[] {
-    // A nested expression (another { op, left, right }) vs a leaf value.
-    if (operand && typeof operand === "object" && Keyword.property.op in operand) {
-      return this.tokenizeExpression(operand as Record<string, unknown>)
-    }
-    if (typeof operand === "string" && operand.startsWith("$$")) {
-      // "$$name" always means "the variable declared as name" - the
-      // double "$" is what makes this unambiguous, not a lookup against
-      // `variables` (a column and a declared variable can freely share
-      // one name, e.g. "$session" the column vs "$$session" the value).
-      return [{ type: "REF", value: this.tokenizeVariableRef(operand) }]
-    }
-    if (typeof operand === "string" && operand.startsWith("$")) {
-      const path = operand.slice(1)
-      this.validateRefPath(path)
-      return [{ type: "REF", value: { kind: "column", path } }]
-    }
-    return [{ type: "LITERAL", value: operand }]
-  }
+export interface ColumnRef {
+  alias: string
+  column: string
 }
 
-// =====================================================================
-// 3. PARSER
-// Token[] -> AST. Classic recursive descent: consume tokens in order,
-// recursing into parseExpression/parseOperand whenever the token stream
-// says there's a nested group (EXPR_START), same structure a parser for
-// real source text would use.
-// =====================================================================
-
-interface QueryNode {
-  op: string
-  from: string
-  // Keyed by name for O(1) lookup in CodeGeneration - the array shape is
-  // only how the chunk authors it.
-  variables?: Record<string, VariableDeclaration>
-  fields?: string[]
-  join?: JoinNode
-  where?: ExpressionNode
-  sort?: SortSpec
-  search?: VariableRef
-  limit?: ScalarRef
-  page?: ScalarRef
-}
-
-interface JoinNode {
+export interface FromClause {
   table: string
-  on: ExpressionNode
+  alias: string
 }
 
-interface SortNode {
-  field: string
+export interface LookupClause {
+  anchor: ColumnRef
+  toTable: string
+  toColumn: string
+  alias: string
+}
+
+// COUNT(DISTINCT ...)'s target is either a literal "alias.column" or a
+// "{{name}}" variable whose resolved TEXT is re-parsed as a column ref
+// (same "dynamic text, same grammar" pattern as everywhere else in
+// this language) - never a bound value, since it names a column, not
+// data.
+export type CountDistinctTarget = { kind: "column"; ref: ColumnRef } | { kind: "variable"; name: string }
+
+export type SelectEntry =
+  | { kind: "wildcard" }
+  | { kind: "aliasWildcard"; alias: string }
+  | { kind: "column"; ref: ColumnRef; output: string }
+  | { kind: "count"; output: string }
+  | { kind: "countDistinct"; target: CountDistinctTarget; output: string }
+
+export type SelectArg =
+  | { kind: "static"; entries: SelectEntry[]; distinct: boolean }
+  | { kind: "variable"; name: string; distinct: boolean }
+
+// Each alias's real column names, supplied by the caller (which fetches
+// them however it likes - e.g. from information_schema) so "*"/
+// "alias.*" can expand into concrete, alias-prefixed columns by
+// default, even for a single table with no join. compiler.ts never
+// touches a database itself - it only ever reads this map.
+export type AliasSchema = Record<string, string[]>
+
+export type ConditionOperand = { kind: "column"; ref: ColumnRef } | { kind: "variable"; name: string }
+
+export interface ComparisonNode {
+  kind: "comparison"
+  left: ConditionOperand
+  right: ConditionOperand
+}
+
+// "left IN right" - "right" is expected to resolve to an array value
+// (almost always a "{{name}}" variable, never a literal list in the
+// DSL text itself - there's no bracketed-list syntax in this grammar).
+// Generates "left = ANY(right)", binding the whole array as one
+// parameter rather than one param per value or an OR-chain of
+// equalities.
+export interface InNode {
+  kind: "in"
+  left: ConditionOperand
+  right: ConditionOperand
+}
+
+// "left LIKE right" - generates "left ILIKE right" (always
+// case-insensitive; there's no separate case-sensitive form in this
+// grammar, since the one thing that currently needs this - free-text
+// search - never wants case sensitivity).
+export interface LikeNode {
+  kind: "like"
+  left: ConditionOperand
+  right: ConditionOperand
+}
+
+// "(term OR term OR ...)" - the one bit of OR this grammar allows.
+// CONDITION(...) itself is still a flat AND-chain (parseConditionTerms
+// hasn't changed), but a parenthesized group is one more kind of term
+// in that chain, so "match if ANY of these matches" (e.g. a free-text
+// search across every readable field) doesn't need a full
+// boolean-expression grammar.
+export interface OrGroupNode {
+  kind: "orGroup"
+  terms: ConditionNode[]
+}
+
+// A bare "{{name}}" term (not used as a comparison operand) - resolved
+// and re-parsed by CodeGeneration once its value exists, using the
+// same condition grammar, seeded with the aliases in scope where it
+// appeared.
+export interface DynamicConditionNode {
+  kind: "dynamic"
+  name: string
+  aliases: Set<string>
+}
+
+export type ConditionNode = ComparisonNode | InNode | LikeNode | OrGroupNode | DynamicConditionNode
+
+export interface SortEntry {
+  ref: ColumnRef
   direction: "asc" | "desc"
 }
 
-// A fixed list, known in full at parse time - or a "$$name" ref to a
-// declared "object"-typed variable, resolved in CodeGeneration.
-type SortSpec = SortNode[] | VariableRef
+export type SortingArg = { kind: "static"; entries: SortEntry[] } | { kind: "variable"; name: string }
 
-interface ExpressionNode {
-  op: string
-  left: Operand
-  right: Operand
+// A literal number, or a "{{name}}" variable resolved at generation
+// time - either way, bound as a real param, never inlined as text.
+export type LimitOffsetArg = { kind: "literal"; value: number } | { kind: "variable"; name: string }
+
+// A leading "_" on the name itself is what makes a variable optional -
+// same convention as every earlier version of this compiler, not a
+// separate flag. VARIABLES(...) only ever exists to attach a default
+// value to an optional name; it's never required for a chunk to use
+// "{{name}}" at all (an undeclared name just behaves as if it had no
+// default - required if no "_", optional-with-no-default if "_").
+export interface VariableDeclaration {
+  name: string
+  default?: string | number
 }
 
-type VariableRef = { kind: "variable"; name: string }
-
-type Operand = ExpressionNode | { kind: "column"; path: string } | VariableRef | { kind: "literal"; value: unknown }
-
-// A comparison's operand, once Tokenizer has already told a column
-// reference apart from a declared variable - never a nested expression.
-type ComparisonOperand = Exclude<Operand, ExpressionNode>
-
-// limit/page are a plain number or a "$$name" ref to a declared
-// "int"-typed variable - the same variable system as a where-operand,
-// just never a column (a limit can't be a column reference).
-type ScalarRef = { kind: "literal"; value: unknown } | VariableRef
-
-// Semantic validation - the token stream can be perfectly well-formed
-// (right token types in the right order) and still not make sense: an
-// unrecognized op, or "and"/"or" combining two column refs instead of two
-// conditions. Kept separate from Parser so "what does a valid AST look
-// like" reads on its own, independent of the recursive-descent logic
-// that builds it.
-class ParserValidator {
-  private static readonly BOOLEAN_OPS: string[] = [Keyword.expression.and, Keyword.expression.or]
-  private static readonly COMPARISON_OPS: string[] = [
-    Keyword.expression.equal,
-    Keyword.expression.notEqual,
-    Keyword.expression.greater,
-    Keyword.expression.less,
-    Keyword.expression.contains,
-  ]
-
-  protected validateQueryOp(op: string): void {
-    if (!(Object.values(Keyword.query) as string[]).includes(op)) {
-      throw new Error(`Semantic error: unknown query op "${op}"`)
-    }
-  }
-
-  protected validateSortDirection(direction: string): void {
-    if (!(Object.values(Keyword.direction) as string[]).includes(direction)) {
-      throw new Error(`Semantic error: unknown sort direction "${direction}" (expected "asc" or "desc")`)
-    }
-  }
-
-  protected validateVariableType(type: string): void {
-    const known = Object.values(Keyword.variable.type) as string[]
-    if (!known.includes(type)) {
-      throw new Error(`Semantic error: unknown variable type "${type}" (expected one of: ${known.join(", ")})`)
-    }
-  }
-
-  protected validateExpressionNode(node: ExpressionNode): void {
-    const isBoolean = ParserValidator.BOOLEAN_OPS.includes(node.op)
-    const isComparison = ParserValidator.COMPARISON_OPS.includes(node.op)
-    if (!isBoolean && !isComparison) {
-      throw new Error(`Semantic error: unknown expression op "${node.op}"`)
-    }
-
-    // and/or combine two sub-conditions, so their operands must
-    // themselves be expressions - a comparison's operands must be the
-    // opposite: a column ref or a literal value, never a nested
-    // expression. Both rules live here so CodeGeneration can just trust
-    // the AST it's handed instead of re-checking this itself.
-    if (isBoolean) {
-      this.assertIsExpression(node.left, "and/or")
-      this.assertIsExpression(node.right, "and/or")
-    } else {
-      this.assertIsNotExpression(node.left, "comparison")
-      this.assertIsNotExpression(node.right, "comparison")
-    }
-  }
-
-  private assertIsExpression(operand: Operand, context: string): void {
-    if (!("op" in operand)) {
-      throw new Error(`Semantic error: ${context} operands must be expressions, not a plain ref/literal`)
-    }
-  }
-
-  private assertIsNotExpression(operand: Operand, context: string): void {
-    if ("op" in operand) {
-      throw new Error(`Semantic error: a ${context}'s operands must be a ref or literal, not another expression`)
-    }
-  }
+export interface SelectChunkAst {
+  kind: "select"
+  variables: Map<string, VariableDeclaration>
+  from: FromClause
+  lookups: LookupClause[]
+  select: SelectArg
+  condition: ConditionNode[]
+  sorting: SortingArg
+  limit?: LimitOffsetArg
+  offset?: LimitOffsetArg
 }
 
-class Parser extends ParserValidator {
+// COLUMNS(columnNameLabel, dataTypeLabel) - a metadata query, not a data
+// one: same FROM/LOOKUP alias declarations as a SELECT chunk, but asks
+// Postgres's information_schema for each alias's real columns instead
+// of querying its rows. The two args only rename the two output
+// columns (they don't pick which information_schema fields come back -
+// that's always column_name + data_type). No CONDITION/SORTING/LIMIT/
+// OFFSET - filtering/sorting/paging a table's own column list has no
+// meaning here.
+export interface ColumnsChunkAst {
+  kind: "columns"
+  variables: Map<string, VariableDeclaration>
+  from: FromClause
+  lookups: LookupClause[]
+  columnNameLabel: string
+  dataTypeLabel: string
+}
+
+export interface CreateClause {
+  table: string
+  alias: string
+}
+
+export interface ValueAssignment {
+  ref: ColumnRef
+  value: ConditionOperand
+}
+
+export interface CreateChunkAst {
+  kind: "create"
+  variables: Map<string, VariableDeclaration>
+  create: CreateClause
+  values: ValueAssignment[]
+}
+
+export interface UpdateClause {
+  table: string
+  alias: string
+}
+
+export interface UpdateChunkAst {
+  kind: "update"
+  variables: Map<string, VariableDeclaration>
+  update: UpdateClause
+  values: ValueAssignment[]
+  // Required, not optional - an UPDATE with no WHERE silently rewrites
+  // every row in the table, almost never what a chunk author actually
+  // means. CONDITION(...) must be present, same grammar CONDITION
+  // already has everywhere else.
+  condition: ConditionNode[]
+}
+
+export interface DeleteClause {
+  table: string
+  alias: string
+}
+
+export interface DeleteChunkAst {
+  kind: "delete"
+  variables: Map<string, VariableDeclaration>
+  delete: DeleteClause
+  // Required, not optional - same reasoning as UPDATE's: a DELETE with
+  // no WHERE empties the whole table, almost never what a chunk author
+  // actually means.
+  condition: ConditionNode[]
+}
+
+export type ChunkAst = SelectChunkAst | CreateChunkAst | UpdateChunkAst | DeleteChunkAst | ColumnsChunkAst
+
+class ParserV2 {
   private tokens: Token[] = []
-  private position = 0
+  private pos = 0
 
-  parse(tokens: Token[]): QueryNode {
-    this.tokens = tokens
-    this.position = 0
+  // A chunk is either a read (starts with FROM), a create (starts with
+  // CREATE), an update (starts with UPDATE), or a delete (starts with
+  // DELETE) - never mixed. Which keyword comes first picks the grammar.
+  // An optional "VARIABLES(...)" block may come before any of those -
+  // it only ever attaches default values to "_"-prefixed names, so it's
+  // parsed once, up front, regardless of which kind of chunk follows.
+  parse(source: string): ChunkAst {
+    this.tokens = new TokenizerV2().tokenize(source)
+    this.pos = 0
 
-    const op = this.consume("QUERY_OP").value as string
-    this.validateQueryOp(op)
-
-    const from = this.consume("FROM").value as string
-    const variables = this.peek()?.type === "VARIABLES" ? this.parseVariables() : undefined
-    const fields = this.peek()?.type === "FIELDS" ? (this.consume("FIELDS").value as string[]) : undefined
-    const join = this.peek()?.type === "JOIN_START" ? this.parseJoin() : undefined
-    const where = this.peek()?.type === "EXPR_START" ? this.parseExpression() : undefined
-    const sort = this.peek()?.type === "SORT" ? this.parseSort() : undefined
-    const search = this.peek()?.type === "SEARCH" ? (this.consume("SEARCH").value as VariableRef) : undefined
-    const limit = this.peek()?.type === "LIMIT" ? (this.consume("LIMIT").value as ScalarRef) : undefined
-    const page = this.peek()?.type === "PAGE" ? (this.consume("PAGE").value as ScalarRef) : undefined
-
-    return { op, from, variables, fields, join, where, sort, search, limit, page }
-  }
-
-  private parseVariables(): Record<string, VariableDeclaration> {
-    const list = this.consume("VARIABLES").value as VariableDeclaration[]
-    const byName: Record<string, VariableDeclaration> = {}
-    this.flattenVariables(list, byName)
-    return byName
-  }
-
-  // Validates each declaration's type and stores it by name - a nested
-  // one (sorting/filter's "assign" array) right alongside top-level ones,
-  // since it's "$$"-referenceable too (see the Tokenizer.collectNames
-  // comment for why two containers should give a shared field name one
-  // consistent meaning, rather than each declaring their own).
-  private flattenVariables(list: VariableDeclaration[], byName: Record<string, VariableDeclaration>): void {
-    for (const declaration of list) {
-      this.validateVariableType(declaration.type)
-      byName[declaration.name] = declaration
-      if (Array.isArray(declaration.assign)) {
-        this.flattenVariables(declaration.assign as VariableDeclaration[], byName)
+    let variables = new Map<string, VariableDeclaration>()
+    if (this.peekIdentUpper() === "VARIABLES") {
+      variables = this.parseVariablesArg()
+      if (this.peek().type === "COMMA") {
+        this.pos++
       }
     }
-  }
 
-  private parseSort(): SortSpec {
-    const raw = this.consume("SORT").value as Array<{ field: string; direction?: string }> | VariableRef
-    if (!Array.isArray(raw)) {
-      // A "$$name" ref - the actual field list isn't known until a
-      // request comes in, so CodeGeneration resolves and validates it.
-      return raw
+    const first = this.peekIdentUpper()
+    if (first === "CREATE") {
+      return this.parseCreateChunk(variables)
     }
-    return raw.map((entry) => {
-      const direction = entry.direction ?? Keyword.direction.asc
-      this.validateSortDirection(direction)
-      return { field: entry.field, direction: direction as "asc" | "desc" }
-    })
+    if (first === "UPDATE") {
+      return this.parseUpdateChunk(variables)
+    }
+    if (first === "DELETE") {
+      return this.parseDeleteChunk(variables)
+    }
+    return this.parseFromShapedChunk(variables)
   }
 
-  private parseJoin(): JoinNode {
-    this.consume("JOIN_START")
-    const table = this.consume("JOIN_TABLE").value as string
-    const on = this.parseExpression()
-    this.consume("JOIN_END")
-    return { table, on }
+  // "VARIABLES(name, _name, _name = default, ...)" - a name with no
+  // leading "_" is required (this is purely documentary for those - the
+  // "_" convention itself already decides required vs optional, with or
+  // without this block); a leading "_" makes it optional. Only an
+  // optional name may carry a "= default" (a required value being
+  // defaulted would defeat the point of requiring it).
+  private parseVariablesArg(): Map<string, VariableDeclaration> {
+    this.expectKeyword("VARIABLES", "chunk")
+    this.expect("LPAREN", "VARIABLES")
+    const declarations = new Map<string, VariableDeclaration>()
+    for (;;) {
+      const name = this.consumeIdent("VARIABLES")
+      if (declarations.has(name)) {
+        throw new Error(`Semantic error: VARIABLES declares "${name}" more than once`)
+      }
+      let defaultValue: string | number | undefined
+      if (this.peek().type === "EQUALS") {
+        this.pos++
+        if (!name.startsWith("_")) {
+          throw new Error(`Semantic error: VARIABLES: "${name}" has a default but isn't optional - only "_"-prefixed names may have one`)
+        }
+        const token = this.peek()
+        if (token.type === "STRING" || token.type === "NUMBER") {
+          defaultValue = token.value as string | number
+          this.pos++
+        } else {
+          throw new Error(`Semantic error: VARIABLES: "${name}"'s default must be a string or number, got ${JSON.stringify(token)}`)
+        }
+      }
+      declarations.set(name, { name, default: defaultValue })
+      if (this.peek().type === "COMMA") {
+        this.pos++
+        continue
+      }
+      break
+    }
+    this.expect("RPAREN", "VARIABLES")
+    return declarations
   }
 
-  private parseExpression(): ExpressionNode {
-    this.consume("EXPR_START")
-    const op = this.consume("EXPR_OP").value as string
-    const left = this.parseOperand()
-    const right = this.parseOperand()
-    this.consume("EXPR_END")
+  private parseDeleteChunk(variables: Map<string, VariableDeclaration>): DeleteChunkAst {
+    this.expectKeyword("DELETE", "chunk")
+    this.expect("LPAREN", "DELETE")
+    const table = this.consumeIdent("DELETE")
+    this.expectKeyword("AS", "DELETE")
+    const alias = this.consumeIdent("DELETE")
+    this.expect("RPAREN", "DELETE")
 
-    const node = { op, left, right }
-    this.validateExpressionNode(node)
-    return node
+    if (this.peek().type === "COMMA") {
+      this.pos++
+    }
+
+    // Required - see DeleteChunkAst.condition's comment.
+    this.expectKeyword("CONDITION", "chunk")
+    const condition = this.parseConditionArg(new Set([alias]))
+
+    if (this.peek().type === "COMMA") {
+      this.pos++
+    }
+    this.expect("EOF", "chunk")
+
+    return { kind: "delete", variables, delete: { table, alias }, condition }
   }
 
-  private parseOperand(): Operand {
+  private parseCreateChunk(variables: Map<string, VariableDeclaration>): CreateChunkAst {
+    this.expectKeyword("CREATE", "chunk")
+    this.expect("LPAREN", "CREATE")
+    const table = this.consumeIdent("CREATE")
+    this.expectKeyword("AS", "CREATE")
+    const alias = this.consumeIdent("CREATE")
+    this.expect("RPAREN", "CREATE")
+
+    if (this.peek().type === "COMMA") {
+      this.pos++
+    }
+
+    const values = this.parseValuesArg(alias, "CREATE")
+
+    if (this.peek().type === "COMMA") {
+      this.pos++
+    }
+    this.expect("EOF", "chunk")
+
+    return { kind: "create", variables, create: { table, alias }, values }
+  }
+
+  private parseUpdateChunk(variables: Map<string, VariableDeclaration>): UpdateChunkAst {
+    this.expectKeyword("UPDATE", "chunk")
+    this.expect("LPAREN", "UPDATE")
+    const table = this.consumeIdent("UPDATE")
+    this.expectKeyword("AS", "UPDATE")
+    const alias = this.consumeIdent("UPDATE")
+    this.expect("RPAREN", "UPDATE")
+
+    if (this.peek().type === "COMMA") {
+      this.pos++
+    }
+
+    const values = this.parseValuesArg(alias, "UPDATE")
+
+    if (this.peek().type === "COMMA") {
+      this.pos++
+    }
+
+    // Required - see UpdateChunkAst.condition's comment.
+    this.expectKeyword("CONDITION", "chunk")
+    const condition = this.parseConditionArg(new Set([alias]))
+
+    if (this.peek().type === "COMMA") {
+      this.pos++
+    }
+    this.expect("EOF", "chunk")
+
+    return { kind: "update", variables, update: { table, alias }, values, condition }
+  }
+
+  // Shared by CREATE and UPDATE: "VALUES(alias.column = operand, ...)" -
+  // every entry must reference the one alias CREATE/UPDATE declared.
+  private parseValuesArg(alias: string, label: string): ValueAssignment[] {
+    this.expectKeyword("VALUES", label)
+    this.expect("LPAREN", "VALUES")
+    const aliases = new Set([alias])
+    const values: ValueAssignment[] = []
+    for (;;) {
+      const ref = this.parseColumnRef("VALUES")
+      if (ref.alias !== alias) {
+        throw new Error(`Semantic error: VALUES references alias "${ref.alias}", but ${label} declared "${alias}"`)
+      }
+      this.expect("EQUALS", "VALUES")
+      const value = this.parseConditionOperand("VALUES", aliases)
+      values.push({ ref, value })
+      if (this.peek().type === "COMMA") {
+        this.pos++
+        continue
+      }
+      break
+    }
+    this.expect("RPAREN", "VALUES")
+
+    if (values.length === 0) {
+      throw new Error(`Semantic error: VALUES(...) must not be empty`)
+    }
+    return values
+  }
+
+  private parseFromShapedChunk(variables: Map<string, VariableDeclaration>): SelectChunkAst | ColumnsChunkAst {
+    let from: FromClause | undefined
+    const lookups: LookupClause[] = []
+    let select: SelectArg | undefined
+    let columns: { columnNameLabel: string; dataTypeLabel: string } | undefined
+    let condition: ConditionNode[] = []
+    let sorting: SortingArg = { kind: "static", entries: [] }
+    let limit: LimitOffsetArg | undefined
+    let offset: LimitOffsetArg | undefined
+    const aliases = new Set<string>()
+
+    while (this.peek().type !== "EOF") {
+      const keyword = this.consumeIdent("chunk").toUpperCase()
+
+      if (keyword === "FROM") {
+        if (from) {
+          throw new Error(`Semantic error: chunk has more than one FROM(...)`)
+        }
+        from = this.parseFrom()
+        aliases.add(from.alias)
+      } else if (keyword === "LOOKUP") {
+        const lookup = this.parseLookup(aliases)
+        if (aliases.has(lookup.alias)) {
+          throw new Error(`Semantic error: chunk has more than one table aliased "${lookup.alias}"`)
+        }
+        lookups.push(lookup)
+        aliases.add(lookup.alias)
+      } else if (keyword === "SELECT") {
+        if (select) {
+          throw new Error(`Semantic error: chunk has more than one SELECT(...)`)
+        }
+        select = this.parseSelectArg(aliases)
+      } else if (keyword === "COLUMNS") {
+        if (columns) {
+          throw new Error(`Semantic error: chunk has more than one COLUMNS(...)`)
+        }
+        columns = this.parseColumnsArg()
+      } else if (keyword === "CONDITION") {
+        if (condition.length > 0) {
+          throw new Error(`Semantic error: chunk has more than one CONDITION(...)`)
+        }
+        condition = this.parseConditionArg(aliases)
+      } else if (keyword === "SORTING") {
+        if (sorting.kind === "variable" || sorting.entries.length > 0) {
+          throw new Error(`Semantic error: chunk has more than one SORTING(...)`)
+        }
+        sorting = this.parseSortingArg(aliases)
+      } else if (keyword === "LIMIT") {
+        if (limit) {
+          throw new Error(`Semantic error: chunk has more than one LIMIT(...)`)
+        }
+        limit = this.parseLimitOffsetArg("LIMIT")
+      } else if (keyword === "OFFSET") {
+        if (offset) {
+          throw new Error(`Semantic error: chunk has more than one OFFSET(...)`)
+        }
+        offset = this.parseLimitOffsetArg("OFFSET")
+      } else {
+        throw new Error(`Semantic error: chunk has an unknown clause "${keyword}"`)
+      }
+
+      if (this.peek().type === "COMMA") {
+        this.pos++
+      }
+    }
+
+    if (!from) {
+      throw new Error(`Semantic error: chunk is missing FROM(...)`)
+    }
+    if (select && columns) {
+      throw new Error(`Semantic error: chunk cannot have both SELECT(...) and COLUMNS(...)`)
+    }
+    if (!select && !columns) {
+      throw new Error(`Semantic error: chunk is missing SELECT(...) or COLUMNS(...)`)
+    }
+
+    if (columns) {
+      if (condition.length > 0 || sorting.kind === "variable" || sorting.entries.length > 0 || limit || offset) {
+        throw new Error(`Semantic error: COLUMNS(...) chunk cannot use CONDITION/SORTING/LIMIT/OFFSET`)
+      }
+      return { kind: "columns", variables, from, lookups, columnNameLabel: columns.columnNameLabel, dataTypeLabel: columns.dataTypeLabel }
+    }
+
+    return { kind: "select", variables, from, lookups, select: select as SelectArg, condition, sorting, limit, offset }
+  }
+
+  // "COLUMNS(columnNameLabel, dataTypeLabel)" - the two identifiers only
+  // rename the result's own two output columns; they don't pick which
+  // information_schema fields are fetched (always column_name +
+  // data_type).
+  private parseColumnsArg(): { columnNameLabel: string; dataTypeLabel: string } {
+    this.expect("LPAREN", "COLUMNS")
+    const columnNameLabel = this.consumeIdent("COLUMNS")
+    this.expect("COMMA", "COLUMNS")
+    const dataTypeLabel = this.consumeIdent("COLUMNS")
+    this.expect("RPAREN", "COLUMNS")
+    return { columnNameLabel, dataTypeLabel }
+  }
+
+  private parseFrom(): FromClause {
+    this.expect("LPAREN", "FROM")
+    const table = this.consumeIdent("FROM")
+    this.expectKeyword("AS", "FROM")
+    const alias = this.consumeIdent("FROM")
+    this.expect("RPAREN", "FROM")
+    return { table, alias }
+  }
+
+  // LOOKUP(anchorAlias.column = newTable.column) AS alias - the left
+  // side must already be declared; the right side is a fresh real
+  // table name being joined in.
+  private parseLookup(aliases: Set<string>): LookupClause {
+    this.expect("LPAREN", "LOOKUP")
+    const anchor = this.parseColumnRef("LOOKUP")
+    if (!aliases.has(anchor.alias)) {
+      throw new Error(`Semantic error: LOOKUP references alias "${anchor.alias}", which hasn't been declared yet`)
+    }
+    this.expect("EQUALS", "LOOKUP")
+    const toTable = this.consumeIdent("LOOKUP")
+    this.expect("DOT", "LOOKUP")
+    const toColumn = this.consumeIdent("LOOKUP")
+    this.expect("RPAREN", "LOOKUP")
+    this.expectKeyword("AS", "LOOKUP")
+    const alias = this.consumeIdent("LOOKUP")
+    return { anchor, toTable, toColumn, alias }
+  }
+
+  private parseColumnRef(label: string): ColumnRef {
+    const alias = this.consumeIdent(label)
+    this.expect("DOT", label)
+    const column = this.consumeIdent(label)
+    return { alias, column }
+  }
+
+  // Used only by CodeGeneration, to re-parse a "{{name}}" variable's
+  // resolved text as a single "alias.column" - e.g. COUNT(DISTINCT
+  // {{_uniqueField}})'s target, where the variable names a column, not
+  // a value to bind.
+  static parseAdHocColumnRef(source: string, aliases: Set<string>, label: string): ColumnRef {
+    const parser = new ParserV2()
+    parser.tokens = new TokenizerV2().tokenize(source)
+    parser.pos = 0
+    const ref = parser.parseColumnRef(label)
+    if (!aliases.has(ref.alias)) {
+      throw new Error(`Semantic error: ${label} references unknown alias "${ref.alias}"`)
+    }
+    if (parser.peek().type !== "EOF") {
+      throw new Error(`Semantic error: ${label}: unexpected trailing content after the column reference`)
+    }
+    return ref
+  }
+
+  // "SELECT(DISTINCT ...)" - the "DISTINCT" keyword, if present, always
+  // comes first, before either a literal entry list or a "{{name}}"
+  // variable - it applies to the SELECT as a whole, not to any one
+  // entry.
+  private parseSelectArg(aliases: Set<string>): SelectArg {
+    this.expect("LPAREN", "SELECT")
+    let distinct = false
+    if (this.peekIdentUpper() === "DISTINCT") {
+      this.pos++
+      distinct = true
+    }
+    if (this.peek().type === "VARIABLE") {
+      const name = this.peek().value as string
+      this.pos++
+      this.expect("RPAREN", "SELECT")
+      return { kind: "variable", name, distinct }
+    }
+    const entries = this.parseSelectEntries("SELECT", aliases)
+    this.expect("RPAREN", "SELECT")
+    return { kind: "static", entries, distinct }
+  }
+
+  // Shared between a literal SELECT(...) and a "{{name}}" variable's
+  // resolved text - same grammar either way. "*" alone means "every
+  // column, unrestricted"; "alias.*" means every column for just that
+  // one table; "alias.column [AS output]" is a single named column;
+  // "COUNT(*) [AS output]" is the row count (not tied to any alias).
+  private parseSelectEntries(label: string, aliases: Set<string>): SelectEntry[] {
+    const entries: SelectEntry[] = []
+    for (;;) {
+      if (this.peek().type === "STAR") {
+        this.pos++
+        entries.push({ kind: "wildcard" })
+      } else if (this.peekIdentUpper() === "COUNT" && this.tokens[this.pos + 1]?.type === "LPAREN") {
+        this.pos++
+        this.expect("LPAREN", label)
+        if (this.peekIdentUpper() === "DISTINCT") {
+          this.pos++
+          let target: CountDistinctTarget
+          if (this.peek().type === "VARIABLE") {
+            target = { kind: "variable", name: this.peek().value as string }
+            this.pos++
+          } else {
+            const ref = this.parseColumnRef(label)
+            if (!aliases.has(ref.alias)) {
+              throw new Error(`Semantic error: ${label} references unknown alias "${ref.alias}"`)
+            }
+            target = { kind: "column", ref }
+          }
+          this.expect("RPAREN", label)
+          let output = "count"
+          if (this.peekIdentUpper() === "AS") {
+            this.pos++
+            output = this.consumeIdent(label)
+          }
+          entries.push({ kind: "countDistinct", target, output })
+        } else {
+          this.expect("STAR", label)
+          this.expect("RPAREN", label)
+          let output = "count"
+          if (this.peekIdentUpper() === "AS") {
+            this.pos++
+            output = this.consumeIdent(label)
+          }
+          entries.push({ kind: "count", output })
+        }
+      } else {
+        const alias = this.consumeIdent(label)
+        if (!aliases.has(alias)) {
+          throw new Error(`Semantic error: ${label} references unknown alias "${alias}"`)
+        }
+        this.expect("DOT", label)
+        if (this.peek().type === "STAR") {
+          this.pos++
+          entries.push({ kind: "aliasWildcard", alias })
+        } else {
+          const column = this.consumeIdent(label)
+          let output = column
+          if (this.peekIdentUpper() === "AS") {
+            this.pos++
+            output = this.consumeIdent(label)
+          }
+          entries.push({ kind: "column", ref: { alias, column }, output })
+        }
+      }
+      if (this.peek().type === "COMMA") {
+        this.pos++
+        continue
+      }
+      break
+    }
+    return entries
+  }
+
+  // Used only by CodeGeneration, to re-parse a "{{name}}" SELECT
+  // variable's resolved text with the same grammar as a literal
+  // SELECT(...), seeded with the aliases in scope where it appeared.
+  static parseAdHocSelect(source: string, aliases: Set<string>, label: string): SelectEntry[] {
+    const parser = new ParserV2()
+    parser.tokens = new TokenizerV2().tokenize(source)
+    parser.pos = 0
+    const entries = parser.parseSelectEntries(label, aliases)
+    if (parser.peek().type !== "EOF") {
+      throw new Error(`Semantic error: ${label}: unexpected trailing content after the select list`)
+    }
+    return entries
+  }
+
+  private parseConditionArg(aliases: Set<string>): ConditionNode[] {
+    this.expect("LPAREN", "CONDITION")
+    const terms = this.parseConditionTerms("CONDITION", aliases)
+    this.expect("RPAREN", "CONDITION")
+    return terms
+  }
+
+  // AND-only at this level: term (AND term)* - a parenthesized OR-group
+  // is still just one "term" here (see parseOrGroup/OrGroupNode).
+  private parseConditionTerms(label: string, aliases: Set<string>): ConditionNode[] {
+    const terms = [this.parseConditionTerm(label, aliases)]
+    while (this.peekIdentUpper() === "AND") {
+      this.pos++
+      terms.push(this.parseConditionTerm(label, aliases))
+    }
+    return terms
+  }
+
+  // "(term OR term OR ...)" - see OrGroupNode's comment.
+  private parseOrGroup(label: string, aliases: Set<string>): OrGroupNode {
+    this.expect("LPAREN", label)
+    const terms = [this.parseConditionTerm(label, aliases)]
+    while (this.peekIdentUpper() === "OR") {
+      this.pos++
+      terms.push(this.parseConditionTerm(label, aliases))
+    }
+    this.expect("RPAREN", label)
+    return { kind: "orGroup", terms }
+  }
+
+  // A leading "(" is always a parenthesized OR-group. Otherwise, a bare
+  // "{{name}}" not immediately followed by "=", "IN", or "LIKE" is a
+  // whole dynamic term; anything else is the left operand of a
+  // comparison.
+  private parseConditionTerm(label: string, aliases: Set<string>): ConditionNode {
+    if (this.peek().type === "LPAREN") {
+      return this.parseOrGroup(label, aliases)
+    }
+    const next = this.tokens[this.pos + 1]
+    const nextIsOperator =
+      next?.type === "EQUALS" || (next?.type === "IDENT" && ["IN", "LIKE"].includes((next.value as string).toUpperCase()))
+    if (this.peek().type === "VARIABLE" && !nextIsOperator) {
+      const name = this.peek().value as string
+      this.pos++
+      return { kind: "dynamic", name, aliases: new Set(aliases) }
+    }
+    const left = this.parseConditionOperand(label, aliases)
+    if (this.peekIdentUpper() === "IN") {
+      this.pos++
+      const right = this.parseConditionOperand(label, aliases)
+      return { kind: "in", left, right }
+    }
+    if (this.peekIdentUpper() === "LIKE") {
+      this.pos++
+      const right = this.parseConditionOperand(label, aliases)
+      return { kind: "like", left, right }
+    }
+    this.expect("EQUALS", label)
+    const right = this.parseConditionOperand(label, aliases)
+    return { kind: "comparison", left, right }
+  }
+
+  private parseConditionOperand(label: string, aliases: Set<string>): ConditionOperand {
+    if (this.peek().type === "VARIABLE") {
+      const name = this.peek().value as string
+      this.pos++
+      return { kind: "variable", name }
+    }
+    const ref = this.parseColumnRef(label)
+    if (!aliases.has(ref.alias)) {
+      throw new Error(`Semantic error: ${label} references unknown alias "${ref.alias}"`)
+    }
+    return { kind: "column", ref }
+  }
+
+  // Used only by CodeGeneration, to re-parse a dynamic condition term's
+  // resolved text with the same grammar as a literal CONDITION(...),
+  // seeded with the aliases captured where "{{name}}" appeared.
+  static parseAdHocCondition(source: string, aliases: Set<string>, label: string): ConditionNode[] {
+    const parser = new ParserV2()
+    parser.tokens = new TokenizerV2().tokenize(source)
+    parser.pos = 0
+    const terms = parser.parseConditionTerms(label, aliases)
+    if (parser.peek().type !== "EOF") {
+      throw new Error(`Semantic error: ${label}: unexpected trailing content after the condition`)
+    }
+    return terms
+  }
+
+  private parseSortingArg(aliases: Set<string>): SortingArg {
+    this.expect("LPAREN", "SORTING")
+    if (this.peek().type === "VARIABLE") {
+      const name = this.peek().value as string
+      this.pos++
+      this.expect("RPAREN", "SORTING")
+      return { kind: "variable", name }
+    }
+    const entries = this.parseSortEntries("SORTING", aliases)
+    this.expect("RPAREN", "SORTING")
+    return { kind: "static", entries }
+  }
+
+  // Shared between a literal SORTING(...) and a "{{name}}" variable's
+  // resolved text. "alias.column[:direction]" - direction is optional,
+  // defaulting to ASC.
+  private parseSortEntries(label: string, aliases: Set<string>): SortEntry[] {
+    const entries: SortEntry[] = []
+    for (;;) {
+      const ref = this.parseColumnRef(label)
+      if (!aliases.has(ref.alias)) {
+        throw new Error(`Semantic error: ${label} references unknown alias "${ref.alias}"`)
+      }
+      let direction: "asc" | "desc" = "asc"
+      if (this.peek().type === "COLON") {
+        this.pos++
+        const raw = this.consumeIdent(label).toLowerCase()
+        if (raw !== "asc" && raw !== "desc") {
+          throw new Error(`Semantic error: ${label}: unknown sort direction "${raw}" (expected ASC or DESC)`)
+        }
+        direction = raw
+      }
+      entries.push({ ref, direction })
+      if (this.peek().type === "COMMA") {
+        this.pos++
+        continue
+      }
+      break
+    }
+    return entries
+  }
+
+  // Used only by CodeGeneration, to re-parse a "{{name}}" SORTING
+  // variable's resolved text with the same grammar as a literal
+  // SORTING(...), seeded with the aliases in scope where it appeared.
+  static parseAdHocSorting(source: string, aliases: Set<string>, label: string): SortEntry[] {
+    const parser = new ParserV2()
+    parser.tokens = new TokenizerV2().tokenize(source)
+    parser.pos = 0
+    const entries = parser.parseSortEntries(label, aliases)
+    if (parser.peek().type !== "EOF") {
+      throw new Error(`Semantic error: ${label}: unexpected trailing content after the sort list`)
+    }
+    return entries
+  }
+
+  // A literal number, or a "{{name}}" variable - resolved and bound as
+  // a real param either way, not inlined as SQL text.
+  private parseLimitOffsetArg(label: string): LimitOffsetArg {
+    this.expect("LPAREN", label)
+    let arg: LimitOffsetArg
+    if (this.peek().type === "VARIABLE") {
+      arg = { kind: "variable", name: this.peek().value as string }
+      this.pos++
+    } else if (this.peek().type === "NUMBER") {
+      arg = { kind: "literal", value: this.peek().value as number }
+      this.pos++
+    } else {
+      throw new Error(`Semantic error: ${label}: expected a number or {{variable}}, got ${JSON.stringify(this.peek())}`)
+    }
+    this.expect("RPAREN", label)
+    return arg
+  }
+
+  private peek(): Token {
+    return this.tokens[this.pos]
+  }
+
+  private peekIdentUpper(): string | undefined {
     const token = this.peek()
-    if (token?.type === "EXPR_START") {
-      return this.parseExpression()
-    }
-    if (token?.type === "REF") {
-      // Tokenizer already decided column vs variable vs filter - Parser
-      // just carries that shape through.
-      this.position++
-      return token.value as Operand
-    }
-    return { kind: "literal", value: this.consume("LITERAL").value }
+    return token.type === "IDENT" ? (token.value as string).toUpperCase() : undefined
   }
 
-  private peek(): Token | undefined {
-    return this.tokens[this.position]
+  private expect(type: TokenType, label: string): void {
+    if (this.peek().type !== type) {
+      throw new Error(`Semantic error: ${label}: expected ${type}, got ${JSON.stringify(this.peek())}`)
+    }
+    this.pos++
   }
 
-  private consume(expectedType: TokenType): Token {
-    const token = this.tokens[this.position]
-    if (!token || token.type !== expectedType) {
-      throw new Error(`Parse error: expected ${expectedType}, got ${token?.type ?? "end of input"}`)
+  private expectKeyword(keyword: string, label: string): void {
+    const token = this.peek()
+    if (token.type !== "IDENT" || (token.value as string).toUpperCase() !== keyword) {
+      throw new Error(`Semantic error: ${label}: expected "${keyword}", got ${JSON.stringify(token)}`)
     }
-    this.position++
-    return token
+    this.pos++
+  }
+
+  private consumeIdent(label: string): string {
+    const token = this.peek()
+    if (token.type !== "IDENT") {
+      throw new Error(`Semantic error: ${label}: expected an identifier, got ${JSON.stringify(token)}`)
+    }
+    this.pos++
+    return token.value as string
   }
 }
 
-// =====================================================================
-// 4. CODE GENERATION
-// AST -> query. Turns the QueryNode into a real, parameterized SQL
-// string plus its bound params - a variable/literal operand becomes a
-// $1/$2/... placeholder; a bare column reference becomes a quoted
-// identifier instead, since it names a column, not a value. Only SELECT
-// is implemented - every other query/expression op throws a clear "not
-// supported yet" error rather than silently doing the wrong thing.
-// =====================================================================
+// ---------------------------------------------------------------------
+// 3. CODE GENERATION
 
-// Thrown (and caught) only inside generate()'s WHERE handling, to signal
-// "an optional ('_'-prefixed) variable's value wasn't sent" rather than a
-// real error - see the comment above the WHERE block.
-class MissingOptionalVariableError extends Error {}
-
-class CodeGeneration {
-  generate(query: QueryNode, values: Record<string, unknown>): { sql: string; params: unknown[] } {
-    if (query.op !== Keyword.query.select) {
-      throw new Error(`CodeGeneration: unsupported query op "${query.op}" (only "select" is implemented)`)
+class CodeGenerationV2 {
+  // One AST in, one or more compiled queries out - almost every chunk
+  // kind produces exactly one, but COLUMNS(...) is a fan-out by nature
+  // (one information_schema query per alias the chunk declared), so the
+  // return type is always an array to keep CompilerV2.compile() from
+  // needing to special-case it.
+  generate(chunk: ChunkAst, systemContext: Record<string, unknown>, schema?: AliasSchema): { sql: string; params: unknown[] }[] {
+    if (chunk.kind === "create") {
+      return [this.generateCreate(chunk, systemContext)]
     }
-
-    const variables = query.variables ?? {}
-    // A container's (sorting/filter's) allowlist must be enforced even
-    // when nothing in the chunk references it by name directly - e.g.
-    // "_filter" itself is never used as a "$$_filter" ref anywhere; only
-    // its nested "$$_academicClassId" is, in the WHERE clause. So every
-    // container gets resolved once here, purely for that side effect.
-    for (const [name, declaration] of Object.entries(variables)) {
-      if (Array.isArray(declaration.assign)) {
-        this.resolveVariable(name, variables, values)
-      }
+    if (chunk.kind === "update") {
+      return [this.generateUpdate(chunk, systemContext)]
     }
+    if (chunk.kind === "delete") {
+      return [this.generateDelete(chunk, systemContext)]
+    }
+    if (chunk.kind === "columns") {
+      return this.generateColumns(chunk)
+    }
+    return [this.generateSelect(chunk, systemContext, schema)]
+  }
 
+  private generateSelect(chunk: SelectChunkAst, systemContext: Record<string, unknown>, schema?: AliasSchema): { sql: string; params: unknown[] } {
     const params: unknown[] = []
-    const fieldsSql = this.generateFields(query.fields, query.from, Boolean(query.join))
+    const aliasOrder = [chunk.from.alias, ...chunk.lookups.map((lookup) => lookup.alias)]
+    const aliases = new Set(aliasOrder)
+    const variables = chunk.variables
 
-    let sql = `SELECT ${fieldsSql} FROM ${this.quoteIdent(query.from)}`
+    const selectEntries = this.resolveSelect(chunk.select, aliases, variables, systemContext)
+    const distinctKeyword = chunk.select.distinct ? "DISTINCT " : ""
+    let sql = `SELECT ${distinctKeyword}${this.renderSelectEntries(selectEntries, aliasOrder, aliases, variables, systemContext, schema)} FROM ${this.quoteIdent(chunk.from.table)} AS ${this.quoteIdent(chunk.from.alias)}`
 
-    if (query.join) {
-      // The ON condition reuses the same expression codegen as WHERE -
-      // relating two tables' columns is just another condition tree.
-      sql += ` JOIN ${this.quoteIdent(query.join.table)} ON ${this.generateExpression(query.join.on, values, params, variables)}`
+    for (const lookup of chunk.lookups) {
+      sql += ` INNER JOIN ${this.quoteIdent(lookup.toTable)} AS ${this.quoteIdent(lookup.alias)} ON ${this.quoteIdent(lookup.anchor.alias)}.${this.quoteIdent(lookup.anchor.column)} = ${this.quoteIdent(lookup.alias)}.${this.quoteIdent(lookup.toColumn)}`
     }
-    let hasWhere = false
-    if (query.where) {
-      // An optional ("_"-prefixed) variable that wasn't sent means "don't
-      // filter on this", not an error, so the whole WHERE clause is
-      // dropped instead. Any params already pushed while building it
-      // (e.g. an earlier "and" branch) are rolled back with it. A
-      // required variable is unaffected: a missing one is a real error,
-      // not something to quietly skip.
-      const paramsBeforeWhere = params.length
-      try {
-        sql += ` WHERE ${this.generateExpression(query.where, values, params, variables)}`
-        hasWhere = true
-      } catch (error) {
-        if (!(error instanceof MissingOptionalVariableError)) {
-          throw error
-        }
-        params.length = paramsBeforeWhere
-      }
-    }
-    if (query.search) {
-      // Same "optional, not an error" idea as WHERE: no "?search[...]"
-      // sent at all just means "don't search" - generateSearchClause
-      // returns undefined for that case.
-      const searchSql = this.generateSearchClause(query.search, query.from, Boolean(query.join), values, params, variables)
-      if (searchSql) {
-        sql += hasWhere ? ` AND ${searchSql}` : ` WHERE ${searchSql}`
-        hasWhere = true
-      }
-    }
-    if (query.sort) {
-      // An optional sort variable that wasn't sent just means "don't
-      // sort" - generateSort returns undefined for that case (a
-      // malformed value that *was* sent still throws, as a real error).
-      const sortSql = this.generateSort(query.sort, query.from, Boolean(query.join), values, variables)
-      if (sortSql) {
-        sql += ` ORDER BY ${sortSql}`
-      }
-    }
-    if (typeof query.limit !== "undefined") {
-      // Same idea: an optional limit that wasn't sent means "don't
-      // limit" - resolveScalarClause returns undefined for that case.
-      const limitValue = this.resolveScalarClause(query.limit, values, variables, "limit", 0)
-      if (typeof limitValue !== "undefined") {
-        params.push(limitValue)
-        sql += ` LIMIT $${params.length}`
 
-        if (typeof query.page !== "undefined") {
-          const pageValue = this.resolveScalarClause(query.page, values, variables, "page", 1)
-          if (typeof pageValue !== "undefined") {
-            params.push((pageValue - 1) * limitValue)
-            sql += ` OFFSET $${params.length}`
-          }
-        }
-      }
+    const conditionSql = chunk.condition
+      .map((term) => this.generateConditionTerm(term, variables, systemContext, params))
+      .filter((text): text is string => typeof text === "string")
+    if (conditionSql.length > 0) {
+      sql += ` WHERE ${conditionSql.join(" AND ")}`
+    }
+
+    const sortEntries = this.resolveSorting(chunk.sorting, aliases, variables, systemContext)
+    if (sortEntries.length > 0) {
+      sql += ` ORDER BY ${sortEntries.map((entry) => `${this.quoteIdent(entry.ref.alias)}.${this.quoteIdent(entry.ref.column)} ${entry.direction.toUpperCase()}`).join(", ")}`
+    }
+
+    if (chunk.limit) {
+      sql += ` LIMIT ${this.generateLimitOffsetOperand(chunk.limit, variables, systemContext, params)}`
+    }
+    if (chunk.offset) {
+      sql += ` OFFSET ${this.generateLimitOffsetOperand(chunk.offset, variables, systemContext, params)}`
     }
 
     return { sql, params }
   }
 
-  // A literal was already checked to be an integer by TokenizerValidator.
-  // A "$$name" ref wasn't - resolveVariable checks it (via coerceVariable)
-  // once real request values are available. undefined means "an optional
-  // variable wasn't sent at all" (skip the clause); a value that was sent
-  // but doesn't meet `min` still throws.
-  private resolveScalarClause(
-    operand: ScalarRef,
-    values: Record<string, unknown>,
-    variables: Record<string, VariableDeclaration>,
-    label: string,
-    min: number
-  ): number | undefined {
-    if (operand.kind === "literal") {
-      return operand.value as number
-    }
-    const value = this.resolveVariable(operand.name, variables, values)
-    if (typeof value === "undefined") {
-      return undefined
-    }
-    // coerceVariable's "int" case already confirmed this is an integer -
-    // only the clause-specific minimum is checked here.
-    const num = value as number
-    if (num < min) {
-      throw new Error(`CodeGeneration: ${label} ("$$${operand.name}") must be >= ${min}, got ${num}`)
-    }
-    return num
+  private generateCreate(chunk: CreateChunkAst, systemContext: Record<string, unknown>): { sql: string; params: unknown[] } {
+    const params: unknown[] = []
+    const columns = chunk.values.map((assignment) => this.quoteIdent(assignment.ref.column))
+    const placeholders = chunk.values.map((assignment) => this.generateConditionOperand(assignment.value, chunk.variables, systemContext, params))
+    const sql = `INSERT INTO ${this.quoteIdent(chunk.create.table)} AS ${this.quoteIdent(chunk.create.alias)} (${columns.join(", ")}) VALUES (${placeholders.join(", ")})`
+    return { sql, params }
   }
-  // "id" (unqualified) means "the from-table's own id column" - but once
-  // a join is active, an unqualified field is ambiguous if both tables
-  // share a column name, so it gets auto-qualified with the from-table.
-  // "AcademicClass.name" (qualified) is kept as-is, and aliased using its
-  // full dotted path so it can't collide with the from-table's own
-  // columns in the result row.
-  private generateFields(fields: string[] | undefined, from: string, hasJoin: boolean): string {
-    if (!fields || fields.length === 0) {
-      return "*"
-    }
-    return fields
-      .map((field) => {
-        if (field.includes(".")) {
-          return `${this.quoteQualifiedIdent(field)} AS "${field}"`
-        }
-        return hasJoin ? this.quoteQualifiedIdent(`${from}.${field}`) : this.quoteIdent(field)
-      })
+
+  private generateUpdate(chunk: UpdateChunkAst, systemContext: Record<string, unknown>): { sql: string; params: unknown[] } {
+    const params: unknown[] = []
+    const setSql = chunk.values
+      .map((assignment) => `${this.quoteIdent(assignment.ref.column)} = ${this.generateConditionOperand(assignment.value, chunk.variables, systemContext, params)}`)
       .join(", ")
+    const conditionSql = chunk.condition
+      .map((term) => this.generateConditionTerm(term, chunk.variables, systemContext, params))
+      .filter((text): text is string => typeof text === "string")
+    // CONDITION(...) is required at parse time (see UpdateChunkAst's
+    // comment), but an optional dynamic term inside it can still drop
+    // out entirely at request time. If every term did, this would
+    // otherwise become an unconditional UPDATE - refuse instead.
+    if (conditionSql.length === 0) {
+      throw new Error(`CodeGeneration: UPDATE's CONDITION(...) resolved to nothing - refusing to run an unconditional UPDATE`)
+    }
+    const sql = `UPDATE ${this.quoteIdent(chunk.update.table)} AS ${this.quoteIdent(chunk.update.alias)} SET ${setSql} WHERE ${conditionSql.join(" AND ")}`
+    return { sql, params }
   }
 
-  // Same qualify-when-joined rule as generateFields: a bare field is
-  // ambiguous once a join is active, so it's qualified with the
-  // from-table; "Table.column" is already explicit.
-  private generateSort(
-    sort: SortSpec,
-    from: string,
-    hasJoin: boolean,
-    values: Record<string, unknown>,
-    variables: Record<string, VariableDeclaration>
-  ): string | undefined {
-    const entries = Array.isArray(sort) ? sort : this.resolveSortVariable(sort, variables, values)
-    if (!entries) {
-      return undefined
+  private generateDelete(chunk: DeleteChunkAst, systemContext: Record<string, unknown>): { sql: string; params: unknown[] } {
+    const params: unknown[] = []
+    const conditionSql = chunk.condition
+      .map((term) => this.generateConditionTerm(term, chunk.variables, systemContext, params))
+      .filter((text): text is string => typeof text === "string")
+    // Same reasoning as UPDATE's guard above - refuse rather than run
+    // an unconditional DELETE.
+    if (conditionSql.length === 0) {
+      throw new Error(`CodeGeneration: DELETE's CONDITION(...) resolved to nothing - refusing to run an unconditional DELETE`)
     }
-    return entries
-      .map((entry) => {
-        const ident = entry.field.includes(".")
-          ? this.quoteQualifiedIdent(entry.field)
-          : hasJoin
-            ? this.quoteQualifiedIdent(`${from}.${entry.field}`)
-            : this.quoteIdent(entry.field)
-        return `${ident} ${entry.direction.toUpperCase()}`
-      })
-      .join(", ")
+    const sql = `DELETE FROM ${this.quoteIdent(chunk.delete.table)} AS ${this.quoteIdent(chunk.delete.alias)} WHERE ${conditionSql.join(" AND ")}`
+    return { sql, params }
   }
 
-  // A "$$name" ref to an "object"-typed variable resolves to an array of
-  // single-key { field: direction } objects, one per sort key, in order -
-  // e.g. the caller sent
-  // ?sorting[name]=asc&sorting[AcademicClass.name]=desc, and route.ts's
-  // parseQueryValues turned that into [{ name: "asc" },
-  // { "AcademicClass.name": "desc" }]. Nothing here is trusted as raw
-  // SQL: each field still goes through quoteIdent/quoteQualifiedIdent
-  // above. undefined means "an optional sort variable wasn't sent" (skip
-  // ORDER BY); a value that was sent but isn't a valid direction still
-  // throws.
-  private resolveSortVariable(
-    ref: VariableRef,
-    variables: Record<string, VariableDeclaration>,
-    values: Record<string, unknown>
-  ): SortNode[] | undefined {
-    const raw = this.resolveVariable(ref.name, variables, values)
-    if (typeof raw === "undefined") {
-      return undefined
-    }
-
-    const entries = (raw as Array<Record<string, unknown>>).map((entry) => Object.entries(entry)[0])
-
-    return entries.map(([field, direction]) => {
-      if (typeof direction !== "string" || !(Object.values(Keyword.direction) as string[]).includes(direction)) {
-        throw new Error(
-          `CodeGeneration: sort ("$$${ref.name}") has an invalid direction "${direction}" for field "${field}" (expected "asc" or "desc")`
-        )
-      }
-      return { field, direction: direction as "asc" | "desc" }
-    })
+  // One query per alias the chunk declared (FROM first, then each
+  // LOOKUP in order) - real table name bound as a parameter, same
+  // "never inline a dynamic value into the SQL text" rule as everywhere
+  // else in this generator, even though it only ever comes from the
+  // chunk's own trusted FROM/LOOKUP declarations. The two label
+  // arguments only rename the output columns.
+  private generateColumns(chunk: ColumnsChunkAst): { sql: string; params: unknown[] }[] {
+    const aliasTables = [
+      { table: chunk.from.table },
+      ...chunk.lookups.map((lookup) => ({ table: lookup.toTable })),
+    ]
+    const nameLabel = this.quoteIdent(chunk.columnNameLabel)
+    const typeLabel = this.quoteIdent(chunk.dataTypeLabel)
+    return aliasTables.map(({ table }) => ({
+      sql: `SELECT column_name AS ${nameLabel}, data_type AS ${typeLabel} FROM information_schema.columns WHERE table_name = $1 ORDER BY ordinal_position`,
+      params: [table],
+    }))
   }
 
-  // Same allowlist mechanism as sort, but each entry is { field: term }
-  // instead of { field: direction } - ANDed together into a partial,
-  // case-insensitive match per field, since a search covering several
-  // fields at once should narrow the results (all specified fields must
-  // match), not widen them. undefined means "no search sent" (skip);
-  // params are bound the same way any other comparison value is.
-  private generateSearchClause(
-    ref: VariableRef,
-    from: string,
-    hasJoin: boolean,
-    values: Record<string, unknown>,
-    params: unknown[],
-    variables: Record<string, VariableDeclaration>
-  ): string | undefined {
-    const raw = this.resolveVariable(ref.name, variables, values)
-    if (typeof raw === "undefined") {
-      return undefined
-    }
-
-    const conditions = (raw as Array<Record<string, unknown>>).map((entry) => {
-      const [field, term] = Object.entries(entry)[0]
-      if (typeof term !== "string" || term.length === 0) {
-        throw new Error(`CodeGeneration: search ("$$${ref.name}") value for "${field}" must be a non-empty string, got ${JSON.stringify(term)}`)
-      }
-      const ident = field.includes(".")
-        ? this.quoteQualifiedIdent(field)
-        : hasJoin
-          ? this.quoteQualifiedIdent(`${from}.${field}`)
-          : this.quoteIdent(field)
-      params.push(term)
-      return `${ident} ILIKE ('%' || $${params.length} || '%')`
-    })
-
-    return conditions.length > 1 ? `(${conditions.join(" AND ")})` : conditions[0]
-  }
-
-  private generateExpression(
-    node: ExpressionNode,
-    values: Record<string, unknown>,
-    params: unknown[],
-    variables: Record<string, VariableDeclaration>
-  ): string {
-    switch (node.op) {
-      case Keyword.expression.and:
-        return `(${this.generateBooleanOperand(node.left, values, params, variables)} AND ${this.generateBooleanOperand(node.right, values, params, variables)})`
-      case Keyword.expression.or:
-        return `(${this.generateBooleanOperand(node.left, values, params, variables)} OR ${this.generateBooleanOperand(node.right, values, params, variables)})`
-      case Keyword.expression.equal:
-        return this.generateComparison(node, "=", values, params, variables)
-      case Keyword.expression.notEqual:
-        return this.generateComparison(node, "<>", values, params, variables)
-      case Keyword.expression.greater:
-        return this.generateComparison(node, ">", values, params, variables)
-      case Keyword.expression.less:
-        return this.generateComparison(node, "<", values, params, variables)
-      case Keyword.expression.contains:
-        return this.generateComparison(node, "ILIKE", values, params, variables)
-      default:
-        throw new Error(`CodeGeneration: unsupported expression op "${node.op}"`)
-    }
-  }
-
-  // AND/OR's operands are guaranteed to be expressions by
-  // ParserValidator.validateExpressionNode before CodeGeneration ever
-  // sees this AST - no need to re-check the shape here.
-  private generateBooleanOperand(
-    operand: Operand,
-    values: Record<string, unknown>,
-    params: unknown[],
-    variables: Record<string, VariableDeclaration>
-  ): string {
-    return this.generateExpression(operand as ExpressionNode, values, params, variables)
-  }
-
-  private generateComparison(
-    node: ExpressionNode,
-    sqlOperator: string,
-    values: Record<string, unknown>,
-    params: unknown[],
-    variables: Record<string, VariableDeclaration>
-  ): string {
-    // Only "equal" gets ANY($n) treatment for a multi-value filter (an
-    // IN-style match) - ">"/"<"/"<>" against several values at once
-    // isn't well-defined, so those reject an array instead of guessing.
-    const allowArray = node.op === Keyword.expression.equal
-    const left = this.generateComparisonOperand(node.left as ComparisonOperand, values, params, variables, allowArray)
-    const right = this.generateComparisonOperand(node.right as ComparisonOperand, values, params, variables, allowArray)
-    // "contains" always wants a partial match - wrapping the bound
-    // param in SQL "%" concatenation here (rather than expecting the
-    // caller to include the "%"s) means the same right-hand value
-    // resolution (literal/variable) works unchanged for every operator.
-    if (sqlOperator === "ILIKE") {
-      return `${left} ILIKE ('%' || ${right} || '%')`
-    }
-    return `${left} ${sqlOperator} ${right}`
-  }
-
-  // A comparison's operands are guaranteed to be a column/variable/
-  // literal (never a nested expression) by
-  // ParserValidator.validateExpressionNode.
-  private generateComparisonOperand(
-    operand: ComparisonOperand,
-    values: Record<string, unknown>,
-    params: unknown[],
-    variables: Record<string, VariableDeclaration>,
-    allowArray: boolean
-  ): string {
-    if (operand.kind === "literal") {
-      params.push(operand.value)
-      return `$${params.length}`
-    }
-    if (operand.kind === "variable") {
-      const value = this.resolveVariable(operand.name, variables, values)
-      if (typeof value === "undefined") {
-        // Only reachable for an optional ("_"-prefixed) variable that
-        // wasn't sent - caught by generate()'s WHERE handling, which
-        // drops the whole clause for this.
-        throw new MissingOptionalVariableError(operand.name)
-      }
-      if (Array.isArray(value)) {
-        if (!allowArray) {
-          throw new Error(`CodeGeneration: variable "$$${operand.name}" resolved to multiple values, only "equal" supports that`)
-        }
-        params.push(value)
-        // node-postgres binds a JS array as a Postgres array, so
-        // "= ANY($n)" matches if the column equals any one of them -
-        // works the same whether the caller passed one value or many.
-        return `ANY($${params.length})`
-      }
-      params.push(value)
-      return `$${params.length}`
-    }
-    // operand.kind === "column": "id" -> "id", or qualified for a joined
-    // table's column: "AcademicClass.id" -> "AcademicClass"."id".
-    return this.quoteQualifiedIdent(operand.path)
-  }
-
-  // "compiler insure those variable are there":
-  //   - `assign` is an array -> this is a container (sorting/filter):
-  //     its nested declarations are a field-name allowlist, not values in
-  //     their own right - anything the request sends under a field name
-  //     that isn't declared there is rejected, not silently accepted.
-  //   - `assign` is "input" -> read from the request. A name with no
-  //     leading "_" is required (a missing value is a real error); a
-  //     leading "_" (e.g. "_limit") makes it optional - falling back to
-  //     `default` if one is declared, or to undefined otherwise (for the
-  //     caller to treat as "skip this clause"). An "array"-typed variable
-  //     is always a filter value, sourced from the "filter" bucket
-  //     route.ts's parseQueryValues builds from "?filter[field]=a,b" -
-  //     every other type is a flat top-level value.
-  //   - anything else -> that value itself, a constant, independent of
-  //     the request.
-  private resolveVariable(name: string, variables: Record<string, VariableDeclaration>, values: Record<string, unknown>): unknown {
-    const declaration = variables[name]
-    if (Array.isArray(declaration.assign)) {
-      return this.resolveContainerVariable(name, declaration, declaration.assign as VariableDeclaration[], values)
-    }
-    if (declaration.assign !== Keyword.variable.assign.input) {
-      return this.coerceVariable(name, declaration.type, declaration.assign)
-    }
-
+  // Central place every "{{name}}" resolution goes through: the
+  // request's own value always wins; missing falls back to a declared
+  // default (VARIABLES(...)); missing with no default is only ever OK
+  // for an optional ("_"-prefixed) name, and even then only because the
+  // caller of this method (not this method itself) knows what "absent"
+  // means in its own spot - a dropped CONDITION term, a bound SQL NULL,
+  // an omitted ORDER BY/LIMIT/OFFSET, or (for SELECT/SORTING's own
+  // whole-argument variable) an error, since there's no sensible
+  // "nothing" to select or sort by. A required (no "_") name missing
+  // here is always a hard error - "missing" and "no restriction" must
+  // never look the same.
+  //
+  // The leading "_" is stripped for the systemContext lookup itself -
+  // it's an internal signal to the compiler that this name is optional,
+  // not something a caller should ever have to type. "{{_limit}}" reads
+  // its value from systemContext.limit, not systemContext._limit.
+  private resolveVariable(name: string, variables: Map<string, VariableDeclaration>, systemContext: Record<string, unknown>): unknown {
     const isOptional = name.startsWith("_")
     const key = isOptional ? name.slice(1) : name
-    const raw = declaration.type === Keyword.variable.type.array ? this.resolveFilterPath(values, key) : values[key]
-
-    if (typeof raw === "undefined") {
-      if (typeof declaration.default !== "undefined") {
-        return this.coerceVariable(name, declaration.type, declaration.default)
-      }
-      if (isOptional) {
-        return undefined
-      }
-      throw new Error(`CodeGeneration: variable "$$${name}" is required but was not provided`)
+    const raw = systemContext[key]
+    if (typeof raw !== "undefined") {
+      return raw
     }
-    return this.coerceVariable(name, declaration.type, raw)
-  }
-
-  // Resolves sorting/filter's own array-of-single-key-objects value
-  // (flat lookup, same optional/default rules as any other variable),
-  // validates its shape directly (a container's declared "type" is just
-  // descriptive - "object" for sorting, "array" for filter - the actual
-  // shape check is the same either way), then rejects any entry whose
-  // field isn't one of the nested declarations' names - e.g.
-  // "?sorting[email]=asc" is refused if only "academicClassId" was
-  // declared under "_sorting".
-  private resolveContainerVariable(
-    name: string,
-    declaration: VariableDeclaration,
-    allowed: VariableDeclaration[],
-    values: Record<string, unknown>
-  ): Array<Record<string, unknown>> | undefined {
-    const isOptional = name.startsWith("_")
-    const key = isOptional ? name.slice(1) : name
-    const raw = typeof values[key] === "undefined" ? declaration.default : values[key]
-
-    if (typeof raw === "undefined") {
-      if (isOptional) {
-        return undefined
-      }
-      throw new Error(`CodeGeneration: variable "$$${name}" is required but was not provided`)
+    const declared = variables.get(name)
+    if (declared && typeof declared.default !== "undefined") {
+      return declared.default
     }
-    if (!Array.isArray(raw) || raw.length === 0) {
-      throw new Error(`CodeGeneration: variable "$$${name}" must be a non-empty array of single-key objects, got ${JSON.stringify(raw)}`)
-    }
-
-    const allowedFields = new Set(allowed.map((d) => (d.name.startsWith("_") ? d.name.slice(1) : d.name)))
-    return raw.map((entry, i) => {
-      if (!entry || typeof entry !== "object" || Array.isArray(entry) || Object.keys(entry).length !== 1) {
-        throw new Error(`CodeGeneration: variable "$$${name}"[${i}] must be a single-key object, got ${JSON.stringify(entry)}`)
-      }
-      const field = Object.keys(entry)[0]
-      if (!allowedFields.has(field)) {
-        throw new Error(
-          `CodeGeneration: "$$${name}" does not allow field "${field}" (allowed: ${[...allowedFields].join(", ")})`
-        )
-      }
-      return entry as Record<string, unknown>
-    })
-  }
-
-  private coerceVariable(name: string, type: string, raw: unknown): unknown {
-    switch (type) {
-      case Keyword.variable.type.string:
-      case Keyword.variable.type.table:
-        if (typeof raw !== "string" || raw.length === 0) {
-          throw new Error(`CodeGeneration: variable "$$${name}" must be a non-empty string, got ${JSON.stringify(raw)}`)
-        }
-        return raw
-      case Keyword.variable.type.int: {
-        const value = Number(raw)
-        if (!Number.isInteger(value)) {
-          throw new Error(`CodeGeneration: variable "$$${name}" must be an integer, got ${JSON.stringify(raw)}`)
-        }
-        return value
-      }
-      case Keyword.variable.type.boolean:
-        if (raw === "true" || raw === true) return true
-        if (raw === "false" || raw === false) return false
-        throw new Error(`CodeGeneration: variable "$$${name}" must be a boolean, got ${JSON.stringify(raw)}`)
-      case Keyword.variable.type.object:
-        // An array of single-key { field: value } objects, one per
-        // entry, in the order the caller sent them - e.g. sorting's
-        // [{ name: "asc" }, { "AcademicClass.name": "desc" }].
-        if (!Array.isArray(raw) || raw.length === 0) {
-          throw new Error(`CodeGeneration: variable "$$${name}" must be a non-empty array of single-key objects, got ${JSON.stringify(raw)}`)
-        }
-        raw.forEach((entry, i) => {
-          if (!entry || typeof entry !== "object" || Array.isArray(entry) || Object.keys(entry).length !== 1) {
-            throw new Error(`CodeGeneration: variable "$$${name}"[${i}] must be a single-key object, got ${JSON.stringify(entry)}`)
-          }
-        })
-        return raw
-      case Keyword.variable.type.array:
-        if (!Array.isArray(raw) || raw.length === 0) {
-          throw new Error(`CodeGeneration: variable "$$${name}" must be a non-empty array, got ${JSON.stringify(raw)}`)
-        }
-        return raw
-      default:
-        throw new Error(`CodeGeneration: variable "$$${name}" has an unrecognized type "${type}"`)
-    }
-  }
-
-  // An "array"-typed variable named "academicClassId" reads from the
-  // "filter" bucket route.ts's parseQueryValues builds from
-  // "?filter[field]=..." - now an array of single-key objects
-  // ([{ academicClassId: ["a", "b"] }]), so this searches for the entry
-  // whose one key is `field`, rather than a flat property lookup.
-  private resolveFilterPath(values: Record<string, unknown>, field: string): unknown {
-    const filter = values[Keyword.property.filter]
-    if (!Array.isArray(filter)) {
+    if (isOptional) {
       return undefined
     }
-    for (const entry of filter) {
-      if (entry && typeof entry === "object" && field in entry) {
-        return (entry as Record<string, unknown>)[field]
+    throw new Error(`CodeGeneration: variable "{{${name}}}" is required but was not provided`)
+  }
+
+  private resolveSorting(
+    sorting: SortingArg,
+    aliases: Set<string>,
+    variables: Map<string, VariableDeclaration>,
+    systemContext: Record<string, unknown>
+  ): SortEntry[] {
+    if (sorting.kind === "static") {
+      return sorting.entries
+    }
+    const raw = this.resolveVariable(sorting.name, variables, systemContext)
+    if (typeof raw === "undefined") {
+      // Optional, no default, not sent - no sensible sort to fall back
+      // to other than "don't sort" (no ORDER BY at all).
+      return []
+    }
+    if (typeof raw !== "string") {
+      throw new Error(`CodeGeneration: variable "{{${sorting.name}}}" must be a string`)
+    }
+    return ParserV2.parseAdHocSorting(raw, aliases, `SORTING ({{${sorting.name}}})`)
+  }
+
+  private generateLimitOffsetOperand(
+    arg: LimitOffsetArg,
+    variables: Map<string, VariableDeclaration>,
+    systemContext: Record<string, unknown>,
+    params: unknown[]
+  ): string {
+    if (arg.kind === "literal") {
+      params.push(arg.value)
+      return `$${params.length}`
+    }
+    const raw = this.resolveVariable(arg.name, variables, systemContext)
+    // Optional, no default, not sent - bind SQL NULL. Postgres already
+    // treats "LIMIT NULL" as "no limit" and "OFFSET NULL" as "OFFSET 0"
+    // on its own, so no extra logic is needed here.
+    params.push(typeof raw === "undefined" ? null : raw)
+    return `$${params.length}`
+  }
+
+  private resolveSelect(
+    select: SelectArg,
+    aliases: Set<string>,
+    variables: Map<string, VariableDeclaration>,
+    systemContext: Record<string, unknown>
+  ): SelectEntry[] {
+    if (select.kind === "static") {
+      return select.entries
+    }
+    const raw = this.resolveVariable(select.name, variables, systemContext)
+    if (typeof raw === "undefined") {
+      // Unlike SORTING/LIMIT/OFFSET, there's no sensible "nothing" a
+      // SELECT can fall back to - a query has to select something.
+      throw new Error(`CodeGeneration: variable "{{${select.name}}}" is optional but has no default, and SELECT(...) cannot be empty`)
+    }
+    if (typeof raw !== "string") {
+      throw new Error(`CodeGeneration: variable "{{${select.name}}}" must be a string`)
+    }
+    return ParserV2.parseAdHocSelect(raw, aliases, `SELECT ({{${select.name}}})`)
+  }
+
+  // "*"/"alias.*" always expand into concrete, alias-prefixed columns
+  // (using "schema") rather than becoming a literal SQL wildcard - a
+  // bare "*" produces bare "id"/"name" column names with no per-table
+  // disambiguation, which silently collide (and silently overwrite each
+  // other client-side) the moment two joined tables share a column
+  // name. Expanding always, even for a single table with no join, keeps
+  // the output shape predictable regardless of what a chunk later joins
+  // in.
+  private renderSelectEntries(
+    entries: SelectEntry[],
+    aliasOrder: string[],
+    aliases: Set<string>,
+    variables: Map<string, VariableDeclaration>,
+    systemContext: Record<string, unknown>,
+    schema?: AliasSchema
+  ): string {
+    const rendered: string[] = []
+    for (const entry of entries) {
+      if (entry.kind === "wildcard") {
+        for (const alias of aliasOrder) {
+          rendered.push(...this.expandWildcardAlias(alias, schema))
+        }
+      } else if (entry.kind === "aliasWildcard") {
+        rendered.push(...this.expandWildcardAlias(entry.alias, schema))
+      } else if (entry.kind === "count") {
+        rendered.push(`COUNT(*) AS ${this.quoteIdent(entry.output)}`)
+      } else if (entry.kind === "countDistinct") {
+        const ref = this.resolveCountDistinctTarget(entry.target, aliases, variables, systemContext)
+        rendered.push(`COUNT(DISTINCT ${this.quoteIdent(ref.alias)}.${this.quoteIdent(ref.column)}) AS ${this.quoteIdent(entry.output)}`)
+      } else {
+        rendered.push(`${this.quoteIdent(entry.ref.alias)}.${this.quoteIdent(entry.ref.column)} AS ${this.quoteOutputLabel(entry.ref.alias, entry.output)}`)
       }
     }
-    return undefined
+    return rendered.join(", ")
   }
 
-  private quoteIdent(identifier: string): string {
-    if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(identifier)) {
-      throw new Error(`Invalid identifier: "${identifier}"`)
+  private resolveCountDistinctTarget(
+    target: CountDistinctTarget,
+    aliases: Set<string>,
+    variables: Map<string, VariableDeclaration>,
+    systemContext: Record<string, unknown>
+  ): ColumnRef {
+    if (target.kind === "column") {
+      return target.ref
     }
-    return `"${identifier}"`
+    const raw = this.resolveVariable(target.name, variables, systemContext)
+    if (typeof raw !== "string") {
+      throw new Error(`CodeGeneration: variable "{{${target.name}}}" must be a string naming a column`)
+    }
+    return ParserV2.parseAdHocColumnRef(raw, aliases, `COUNT(DISTINCT {{${target.name}}})`)
   }
 
-  // "Table.column" -> "Table"."column"; a plain "column" -> "column".
-  // Each segment is validated the same way quoteIdent does, just applied
-  // per dot-separated part instead of the whole string at once.
-  private quoteQualifiedIdent(path: string): string {
-    return path.split(".").map((part) => this.quoteIdent(part)).join(".")
+  private expandWildcardAlias(alias: string, schema?: AliasSchema): string[] {
+    const columns = schema?.[alias]
+    if (!columns) {
+      throw new Error(`CodeGeneration: SELECT uses "${alias}.*" (or a bare "*") but no schema was provided for alias "${alias}" - pass "schema" to compile()`)
+    }
+    return columns.map((column) => `${this.quoteIdent(alias)}.${this.quoteIdent(column)} AS ${this.quoteOutputLabel(alias, column)}`)
+  }
+
+  // A required (no "_") dynamic term's value is never silently skipped
+  // - several of these (permittedFields, roleCondition) are permission-
+  // shaping, so a missing value must fail loudly rather than be treated
+  // as "no restriction." An optional ("_"-prefixed) one, if not sent
+  // and with no declared default, is simply DROPPED - "if this variable
+  // was given, apply its logic; if not, this term just isn't part of
+  // the query" - returning undefined here, filtered out by the caller
+  // (chunk.condition's own top-level list, or this same function's
+  // nested-group case just below).
+  private generateConditionTerm(
+    term: ConditionNode,
+    variables: Map<string, VariableDeclaration>,
+    systemContext: Record<string, unknown>,
+    params: unknown[]
+  ): string | undefined {
+    if (term.kind === "dynamic") {
+      const raw = this.resolveVariable(term.name, variables, systemContext)
+      if (typeof raw === "undefined") {
+        return undefined
+      }
+      if (typeof raw !== "string") {
+        throw new Error(`CodeGeneration: variable "{{${term.name}}}" must be a string`)
+      }
+      const nested = ParserV2.parseAdHocCondition(raw, term.aliases, `CONDITION ({{${term.name}}})`)
+      const rendered = nested
+        .map((nestedTerm) => this.generateConditionTerm(nestedTerm, variables, systemContext, params))
+        .filter((text): text is string => typeof text === "string")
+      if (rendered.length === 0) {
+        return undefined
+      }
+      return rendered.length > 1 ? `(${rendered.join(" AND ")})` : rendered[0]
+    }
+    if (term.kind === "orGroup") {
+      const rendered = term.terms
+        .map((nestedTerm) => this.generateConditionTerm(nestedTerm, variables, systemContext, params))
+        .filter((text): text is string => typeof text === "string")
+      if (rendered.length === 0) {
+        return undefined
+      }
+      return rendered.length > 1 ? `(${rendered.join(" OR ")})` : rendered[0]
+    }
+    const left = this.generateConditionOperand(term.left, variables, systemContext, params)
+    const right = this.generateConditionOperand(term.right, variables, systemContext, params)
+    if (term.kind === "in") {
+      return `${left} = ANY(${right})`
+    }
+    if (term.kind === "like") {
+      return `${left} ILIKE ${right}`
+    }
+    return `${left} = ${right}`
+  }
+
+  private generateConditionOperand(
+    operand: ConditionOperand,
+    variables: Map<string, VariableDeclaration>,
+    systemContext: Record<string, unknown>,
+    params: unknown[]
+  ): string {
+    if (operand.kind === "column") {
+      return `${this.quoteIdent(operand.ref.alias)}.${this.quoteIdent(operand.ref.column)}`
+    }
+    const raw = this.resolveVariable(operand.name, variables, systemContext)
+    // Optional, no default, not sent - bind SQL NULL rather than error:
+    // a comparison against NULL is a well-defined (if never-true) SQL
+    // expression, unlike an empty SELECT or a nonexistent sort key.
+    params.push(typeof raw === "undefined" ? null : raw)
+    return `$${params.length}`
+  }
+
+  private quoteIdent(name: string): string {
+    if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name)) {
+      throw new Error(`CodeGeneration: invalid identifier "${name}"`)
+    }
+    return `"${name}"`
+  }
+
+  private quoteOutputLabel(alias: string, output: string): string {
+    this.quoteIdent(alias)
+    this.quoteIdent(output)
+    return `"${alias}.${output}"`
   }
 }
 
-// =====================================================================
-// 5. COMPILER
-// Orchestrates the three phases above - chunk -> Tokenizer -> Parser ->
-// CodeGeneration -> { sql, params } - so callers only have to know about
-// a single compile() call, not each phase individually.
-// =====================================================================
+// ---------------------------------------------------------------------
+// 4. COMPILER
+// A chunk's "pipelines" is a list of raw DSL source strings. Only a
+// single entry is supported for now - multi-stage sequencing hasn't
+// been redesigned yet for this language.
 
-export type ValidationResult = { valid: true } | { valid: false; error: string }
+export interface ChunkV2 {
+  id?: string
+  version?: number
+  pipelines: string[]
+}
 
-export class Compiler {
-  compile(chunk: UniversalQueryChunk, values: Record<string, unknown>): { sql: string; params: unknown[] } {
-    const tokens = new Tokenizer().tokenize(chunk)
-    const ast = new Parser().parse(tokens)
-    return new CodeGeneration().generate(ast, values)
+export class CompilerV2 {
+  // One entry in, one-or-more compiled queries out - a chunk's
+  // "pipelines" has always been an array, and there's no reason a chunk
+  // can only ever run one query: each entry is compiled independently
+  // (its own VARIABLES(...), its own FROM/CREATE/UPDATE/DELETE), all
+  // sharing the one "systemContext" passed in, and the results come
+  // back in the same order - index 0 is entry 0's result, and so on. A
+  // resource that wants both its rows and a total count, for example,
+  // declares two entries and gets two results back. A single COLUMNS(...)
+  // entry is the one case that fans out into more than one result by
+  // itself (one query per alias it declared) - see
+  // CodeGenerationV2.generateColumns.
+  compile(options: { chunk: ChunkV2; systemContext?: Record<string, unknown>; schema?: AliasSchema }): { sql: string; params: unknown[] }[] {
+    const { chunk, systemContext = {}, schema } = options
+    if (chunk.pipelines.length === 0) {
+      throw new Error(`Tokenizer error: chunk.pipelines must have at least one entry`)
+    }
+    return chunk.pipelines.flatMap((pipeline) => {
+      const ast = new ParserV2().parse(pipeline)
+      return new CodeGenerationV2().generate(ast, systemContext, schema)
+    })
   }
 
-  // Tokenizing + parsing alone (no CodeGeneration) is enough to catch
-  // every keyword/syntax mistake - neither stage needs the request's
-  // input to check structure and meaning, only CodeGeneration needs
-  // actual values to bind as SQL params.
-  validate(chunk: UniversalQueryChunk): ValidationResult {
+  // Structural check only (Tokenizer + Parser, no CodeGeneration) - so a
+  // chunk can be validated before it's ever run, without needing a
+  // value for every "{{name}}" it declares (those are only resolved at
+  // compile-time, once real values exist). Checks every pipeline entry.
+  validate(chunk: ChunkV2): { valid: boolean; error?: string } {
     try {
-      const tokens = new Tokenizer().tokenize(chunk)
-      new Parser().parse(tokens)
+      if (chunk.pipelines.length === 0) {
+        throw new Error(`Tokenizer error: chunk.pipelines must have at least one entry`)
+      }
+      for (const pipeline of chunk.pipelines) {
+        new ParserV2().parse(pipeline)
+      }
       return { valid: true }
     } catch (error) {
       return { valid: false, error: error instanceof Error ? error.message : String(error) }

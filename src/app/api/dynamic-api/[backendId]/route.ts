@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { ChunkV2, CompilerV2 } from "@/lib/compiler/compiler"
-import { getChunkAliasOrder, getChunkAliasSchema } from "@/lib/compiler/table-metadata"
-import { applyPermissionGuard, type GuardRawParams } from "@/lib/compiler/permission-guard"
+import { getChunkAliasSchema } from "@/lib/compiler/table-metadata"
+import { applyPermissionGuard, getPermissionSummary, type GuardRawParams } from "@/lib/compiler/permission-guard"
 import { getPool } from "@/lib/db/pool"
 
 // One generic dynamic route, no business logic:
@@ -11,7 +11,7 @@ import { getPool } from "@/lib/db/pool"
 // All tokenizing/parsing/codegen logic lives in
 // @/lib/compiler/compiler.ts.
 //
-// Create/read/update/delete/unique-values on the same table are one
+// Create/read/update/delete/distinct-values on the same table are one
 // unit here (one "resource", one id) rather than separate chunk ids or
 // separate routes - each operation is just a differently-named entry in
 // that resource's own "queries" list, looked up by "requestName" (GET
@@ -28,173 +28,61 @@ export interface ResourceQuery {
   pipeline: string[]
 }
 
+// One real column's declared (not introspected) facts - "keyType"
+// covers the two cases queries actually care about ("primary" for the
+// row identity, "foreign" for a column that points at another
+// resource's primary key), "none" otherwise. "backendChunkReference" is
+// that other resource's id (see ResourceDefinition.id, e.g.
+// "academic-class"), and "backendChunkReferenceField" is the actual
+// column on THAT resource this one points at (e.g. "id") - a FK isn't
+// necessarily always against a primary key, so the chunk id alone
+// doesn't say which of its columns. Both are only meaningful when
+// "keyType" is "foreign" - this is what lets a FK column be traced
+// back to the fundamental resource (and field) it relates to, without
+// re-deriving it from Postgres's own constraint tables every time.
+export interface ResourceColumnMetadata {
+  column: string
+  dataType: string
+  keyType: "primary" | "foreign" | "none"
+  backendChunkReference?: string
+  backendChunkReferenceField?: string
+}
+
+// Real-table facts, only meaningful for a "fundamental" resource (one
+// real table, one alias) - a "derived" resource like "students" is a
+// join across more than one table/alias, so there's no single
+// table/alias/column list to declare here.
+export interface ResourceTableMetadata {
+  table: string
+  alias: string
+  columns: ResourceColumnMetadata[]
+}
+
 export interface ResourceDefinition {
   id: string
   version?: number
   tableType: "derived" | "fundamental"
+  metadata?: ResourceTableMetadata
   queries: ResourceQuery[]
 }
 
-// Exported so GET/POST below can look up the same resource by id.
-export const tempDb: { resources: ResourceDefinition[] } = {
-  resources: [
-    {
-      id: "students",
-      version: 1,
-      tableType: "derived",
-      queries: [
-        {
-          requestName: "get",
-          pipeline: [
-            `
-VARIABLES(
-  permittedFields,
-  _roleCondition,
-  _academicClassId,
-  _fieldFilter,
-  _searchCondition,
-  _searchTerm,
-  _sortBy = "AC.name:asc",
-  _limit = 10,
-  _offset = 0
-),
-FROM(AcademicClass AS AC),
-LOOKUP(AC.id = Students.academicClassId) AS S,
-SELECT({{permittedFields}}),
-CONDITION(
-  {{_roleCondition}} AND
-  {{_fieldFilter}} AND
-  {{_searchCondition}}
-),
-SORTING({{_sortBy}}),
-LIMIT({{_limit}}),
-OFFSET({{_offset}})
-`,
-            `
-VARIABLES(
-  _roleCondition,
-  _academicClassId,
-  _fieldFilter,
-  _searchCondition,
-  _searchTerm
-),
-FROM(AcademicClass AS AC),
-LOOKUP(AC.id = Students.academicClassId) AS S,
-SELECT(COUNT(*)),
-CONDITION(
-  {{_roleCondition}} AND
-  {{_fieldFilter}} AND
-  {{_searchCondition}}
-)
-`,
-          ],
-        },
-        {
-          requestName: "create",
-          pipeline: [
-            `
-CREATE(Students AS S),
-VALUES(
-  S.id = {{id}},
-  S.name = {{name}},
-  S.scholarId = {{scholarId}},
-  S.academicClassId = {{academicClassId}}
-)
-`,
-          ],
-        },
-        {
-          requestName: "update",
-          pipeline: [
-            `
-UPDATE(Students AS S),
-VALUES(
-  S.name = {{name}}
-),
-CONDITION(S.id = {{id}})
-`,
-          ],
-        },
-        {
-          requestName: "delete",
-          pipeline: [
-            `
-DELETE(Students AS S),
-CONDITION(S.id = {{id}})
-`,
-          ],
-        },
-        // "?field=" (see permission-guard.ts) picks which single field
-        // to fetch DISTINCT values for - validated readable there
-        // before it ever reaches "_uniqueField" here. Same row-level
-        // filters (_roleCondition/_fieldFilter) as the other queries,
-        // so the returned values only ever come from rows this request
-        // could otherwise see. Entry 1 is a real COUNT(DISTINCT ...) of
-        // the same field.
-        {
-          requestName: "unique-values",
-          pipeline: [
-            `
-VARIABLES(
-  _uniqueField,
-  _uniqueSort,
-  _roleCondition,
-  _fieldFilter,
-  _searchCondition,
-  _searchTerm,
-  _limit = 10,
-  _offset = 0
-),
-FROM(AcademicClass AS AC),
-LOOKUP(AC.id = Students.academicClassId) AS S,
-SELECT(DISTINCT {{_uniqueField}}),
-CONDITION(
-  {{_roleCondition}} AND
-  {{_fieldFilter}} AND
-  {{_searchCondition}}
-),
-SORTING({{_uniqueSort}}),
-LIMIT({{_limit}}),
-OFFSET({{_offset}})
-`,
-            `
-VARIABLES(
-  _uniqueField,
-  _roleCondition,
-  _fieldFilter,
-  _searchCondition,
-  _searchTerm
-),
-FROM(AcademicClass AS AC),
-LOOKUP(AC.id = Students.academicClassId) AS S,
-SELECT(COUNT(DISTINCT {{_uniqueField}})),
-CONDITION(
-  {{_roleCondition}} AND
-  {{_fieldFilter}} AND
-  {{_searchCondition}}
-)
-`,
-          ],
-        },
-        // One COLUMNS(...) entry fans out into one result per alias
-        // (AC, then S, matching FROM/LOOKUP declaration order) - each
-        // alias's real Postgres columns and data types, straight from
-        // information_schema via the compiler itself instead of a
-        // separate hand-written query (see
-        // CodeGenerationV2.generateColumns).
-        {
-          requestName: "meta",
-          pipeline: [
-            `
-FROM(AcademicClass AS AC),
-LOOKUP(AC.id = Students.academicClassId) AS S,
-COLUMNS(columnName, dataType)
-`,
-          ],
-        },
-      ],
-    },
-  ],
+// Backend chunks (this route's own resource definitions - what used to
+// be a hardcoded tempDb array here) now live in orchestration-backend
+// instead, via its "backend-chunks" module (see
+// orchestration-backend/src/backend-chunks and its
+// seed-backend-chunks.ts, which is podlet's own former tempDb content,
+// moved). Fetched fresh on every request rather than cached - podlet
+// already does the same "find the one I want" lookup it always did,
+// just against a fetched list instead of a hardcoded one.
+const ORCHESTRATION_BACKEND_URL = process.env.ORCHESTRATION_BACKEND_URL ?? "http://localhost:8001"
+
+async function fetchResource(backendId: string): Promise<ResourceDefinition | undefined> {
+  const res = await fetch(`${ORCHESTRATION_BACKEND_URL}/backend-chunks`, { cache: "no-store" })
+  if (!res.ok) {
+    throw new Error(`orchestration-backend: failed to fetch backend chunks (${res.status})`)
+  }
+  const body = (await res.json()) as { data: ResourceDefinition[] }
+  return body.data.find((resource) => resource.id === backendId)
 }
 
 // Wraps one resource's named query pipeline back into the plain
@@ -223,48 +111,57 @@ export async function runChunk(chunk: ChunkV2, systemContext: Record<string, unk
   return results
 }
 
-// GET is only ever "meta" now (this resource's own real columns/data
-// types, grouped by alias via getChunkAliasOrder - a COLUMNS(...) chunk
-// fans out into one result per alias rather than one row-set) - no
-// params needed, so there's nothing worth a body or a separate route
-// for.
-export async function GET(_request: NextRequest, { params }: { params: Promise<{ backendId: string }> }) {
+// GET is only ever "meta" now - the resource's own declared "metadata"
+// (table/alias/columns, each with dataType/keyType/backendChunkReference
+// - see ResourceTableMetadata), returned straight from what
+// orchestration-backend already sent back, no query needed. Only ever
+// set on a "fundamental" resource; a "derived" one (a join across more
+// than one table) has no single table/alias/column list to declare, so
+// this is just null for those.
+//
+// Alongside it, "permissions" - what THIS user can create/delete on the
+// chunk as a whole and read/update per field (see PermissionSummary) -
+// so a frontend building a create/update form knows which fields to
+// even offer up front, rather than only discovering a field is
+// unwritable once a create/update request comes back rejected. "userId"
+// travels as a query param here (a GET has no JSON body to carry it in,
+// unlike every POST requestName) - same "x-user-id" header fallback as
+// applyPermissionGuard.
+export async function GET(request: NextRequest, { params }: { params: Promise<{ backendId: string }> }) {
   const { backendId } = await params
 
-  const resource = tempDb.resources.find((r) => r.id === backendId)
+  const resource = await fetchResource(backendId)
   if (!resource) {
     return NextResponse.json({ error: `No backend found for id "${backendId}"` }, { status: 404 })
   }
 
   try {
-    const chunk = toChunk(resource, "meta")
-    const aliasOrder = getChunkAliasOrder(chunk)
-    const results = await runChunk(chunk, {}, {})
-    const metadata: Record<string, unknown[]> = {}
-    aliasOrder.forEach((alias, index) => {
-      metadata[alias] = results[index] ?? []
-    })
-    return NextResponse.json({ id: chunk.id, metadata })
+    const permissions = getPermissionSummary(
+      backendId,
+      request.nextUrl.searchParams.get("userId") ?? undefined,
+      request.headers.get("x-user-id")
+    )
+    return NextResponse.json({ id: resource.id, metadata: resource.metadata ?? null, permissions })
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "Request failed" }, { status: 400 })
   }
 }
 
-// The rest (read/create/update/delete/unique-values) all go through
+// The rest (read/create/update/delete/distinct-values) all go through
 // this one POST, a JSON body carrying a "requestName" that picks which
 // of the resource's own named queries to run (same names as "queries"
 // below) instead of the HTTP method or a separate route picking it. For
-// "get" and "unique-values", every guard-relevant value (userId/sort/
+// "get" and "distinct-values", every guard-relevant value (userId/sort/
 // limit/page/filter/field) comes off that same body - see
 // GuardRawParams in permission-guard.ts, which is deliberately
 // request-transport-agnostic so both requestNames can share it without
 // any special-casing. Every other requestName gets the same "*" stub
-// systemContext it always did - real guard coverage for create/update/
-// delete is separate, later work.
+// systemContext it always did - real guard coverage for delete is
+// separate, later work.
 export async function POST(request: NextRequest, { params }: { params: Promise<{ backendId: string }> }) {
   const { backendId } = await params
 
-  const resource = tempDb.resources.find((r) => r.id === backendId)
+  const resource = await fetchResource(backendId)
   if (!resource) {
     return NextResponse.json({ error: `No backend found for id "${backendId}"` }, { status: 404 })
   }
@@ -279,25 +176,43 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     return NextResponse.json({ error: `Request body must include a "requestName" string` }, { status: 400 })
   }
 
-  // "unique-values" needs "field" in the body - the field being asked
+  // "distinct-values" needs "field" in the body - the field being asked
   // about is the whole point of the request, so it's still a hard 400
   // up front rather than a guard-level drop.
-  if (requestName === "unique-values" && typeof (body as Record<string, unknown>).field !== "string") {
+  if (requestName === "distinct-values" && typeof (body as Record<string, unknown>).field !== "string") {
     return NextResponse.json({ error: `Request body must include a "field" string` }, { status: 400 })
+  }
+
+  // "update" needs "id" in the body - which row is being written to is
+  // never part of the "update" DSL string itself (that's only the
+  // partial set of field:value pairs actually changing), same reasoning
+  // as "distinct-values"'s "field" above.
+  if (requestName === "update" && typeof (body as Record<string, unknown>).id !== "string") {
+    return NextResponse.json({ error: `Request body must include an "id" string` }, { status: 400 })
   }
 
   try {
     const chunk = toChunk(resource, requestName)
 
-    // "get" and "unique-values" both read every guard-relevant value
-    // (userId/sort/limit/page/filter/field) straight off the same JSON
-    // body - see GuardRawParams, which doesn't care which requestName
-    // sent them. Every other requestName gets the same "*" stub
-    // systemContext it always did.
-    const systemContext: Record<string, unknown> =
-      requestName === "get" || requestName === "unique-values"
-        ? { ...applyPermissionGuard(backendId, body as GuardRawParams, request.headers.get("x-user-id")) }
-        : { permittedFields: "*", roleCondition: "AC.id = AC.id", ...body }
+    // "get"/"distinct-values"/"create"/"update" all read every guard-
+    // relevant value straight off the same JSON body through the one
+    // applyPermissionGuard - see GuardRawParams, which doesn't care
+    // which requestName sent them (a "create"/"update" body just sends
+    // "create"/"update" instead of sort/filter/etc., and the guard
+    // branches on that itself). Every other requestName still gets the
+    // same "*" stub systemContext it always did - real guard coverage
+    // for delete is separate, later work.
+    let systemContext: Record<string, unknown>
+    switch (requestName) {
+      case "get":
+      case "distinct-values":
+      case "create":
+      case "update":
+        systemContext = { ...applyPermissionGuard(backendId, body as GuardRawParams, request.headers.get("x-user-id")) }
+        break
+      default:
+        systemContext = { permittedFields: "*", roleCondition: "AC.id = AC.id", ...body }
+    }
 
     const schema = await getChunkAliasSchema(chunk)
     const results = await runChunk(chunk, systemContext, schema)
@@ -306,4 +221,3 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     return NextResponse.json({ error: error instanceof Error ? error.message : "Request failed" }, { status: 400 })
   }
 }
-

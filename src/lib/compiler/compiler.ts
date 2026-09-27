@@ -114,10 +114,19 @@ class TokenizerV2 {
     throw new Error(`unexpected character "${ch}" at position ${this.pos}`)
   }
 
+  // "\\" escapes the next character literally (so a string can embed
+  // its own quote character, or a backslash) - needed for any string
+  // built from arbitrary user input, like a search term rather than a
+  // literal a chunk author typed.
   private readString(quote: string): Token {
     this.pos++
     let value = ""
     while (this.pos < this.source.length && this.source[this.pos] !== quote) {
+      if (this.source[this.pos] === "\\" && this.pos + 1 < this.source.length) {
+        value += this.source[this.pos + 1]
+        this.pos += 2
+        continue
+      }
       value += this.source[this.pos]
       this.pos++
     }
@@ -192,7 +201,13 @@ export type SelectArg =
 // touches a database itself - it only ever reads this map.
 export type AliasSchema = Record<string, string[]>
 
-export type ConditionOperand = { kind: "column"; ref: ColumnRef } | { kind: "variable"; name: string }
+// "literal" is a quoted string written directly in the DSL text (e.g.
+// a dynamic CONDITION's own resolved text, built by something like the
+// permission guard) - always bound as a real query parameter in
+// codegen, never pasted into the SQL string. This is what lets a chunk
+// of DSL text be fully "ready" (no further "{{name}}" to resolve)
+// while still never inlining a value into SQL.
+export type ConditionOperand = { kind: "column"; ref: ColumnRef } | { kind: "variable"; name: string } | { kind: "literal"; value: string }
 
 export interface ComparisonNode {
   kind: "comparison"
@@ -855,6 +870,11 @@ class ParserV2 {
       this.pos++
       return { kind: "variable", name }
     }
+    if (this.peek().type === "STRING") {
+      const value = this.peek().value as string
+      this.pos++
+      return { kind: "literal", value }
+    }
     const ref = this.parseColumnRef(label)
     if (!aliases.has(ref.alias)) {
       throw new Error(`Semantic error: ${label} references unknown alias "${ref.alias}"`)
@@ -1055,9 +1075,28 @@ class CodeGenerationV2 {
 
   private generateUpdate(chunk: UpdateChunkAst, systemContext: Record<string, unknown>): { sql: string; params: unknown[] } {
     const params: unknown[] = []
+    // A partial UPDATE(...) request only sends the fields actually
+    // changing - a field left out resolves its optional "{{_field}}" to
+    // "no value, no default," which means "leave this column alone,"
+    // not "set it to NULL." So (unlike CREATE, where every declared
+    // VALUES(...) entry always applies) an assignment whose value is an
+    // absent optional variable is dropped from SET entirely, the same
+    // "missing = not part of the query" rule generateConditionTerm
+    // already applies to CONDITION's own dynamic terms. A "column"/
+    // "literal" operand (a chunk author's own fixed value, not
+    // caller-supplied) always applies, same as a required "{{name}}".
     const setSql = chunk.values
+      .filter((assignment) => {
+        if (assignment.value.kind !== "variable") {
+          return true
+        }
+        return typeof this.resolveVariable(assignment.value.name, chunk.variables, systemContext) !== "undefined"
+      })
       .map((assignment) => `${this.quoteIdent(assignment.ref.column)} = ${this.generateConditionOperand(assignment.value, chunk.variables, systemContext, params)}`)
       .join(", ")
+    if (setSql.length === 0) {
+      throw new Error(`CodeGeneration: UPDATE's VALUES(...) resolved to nothing - refusing to run a no-op UPDATE`)
+    }
     const conditionSql = chunk.condition
       .map((term) => this.generateConditionTerm(term, chunk.variables, systemContext, params))
       .filter((text): text is string => typeof text === "string")
@@ -1318,6 +1357,13 @@ class CodeGenerationV2 {
   ): string {
     if (operand.kind === "column") {
       return `${this.quoteIdent(operand.ref.alias)}.${this.quoteIdent(operand.ref.column)}`
+    }
+    if (operand.kind === "literal") {
+      // Bound as a real parameter, same as every other value here -
+      // never pasted into the SQL text, regardless of what characters
+      // it contains.
+      params.push(operand.value)
+      return `$${params.length}`
     }
     const raw = this.resolveVariable(operand.name, variables, systemContext)
     // Optional, no default, not sent - bind SQL NULL rather than error:

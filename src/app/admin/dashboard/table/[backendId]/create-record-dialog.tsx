@@ -1,0 +1,182 @@
+"use client"
+
+import { useState } from "react"
+import { useQuery } from "@tanstack/react-query"
+import { useRouter } from "next/navigation"
+import { Plus } from "lucide-react"
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog"
+import { Button } from "@/components/ui/button"
+import { fetchChunkMetadata } from "./chunk-metadata"
+import { ForeignKeyPickerDialog } from "./foreign-key-picker-dialog"
+
+// "Create" button -> a dialog with one field per column in this
+// chunk's own declared metadata. A foreign key column doesn't get a
+// text input - it gets a button that opens ForeignKeyPickerDialog (a
+// second, stacked dialog browsing the REFERENCED chunk's own table);
+// picking a row there closes it and fills this field with that row's
+// own referenced value.
+export function CreateRecordDialog({ backendId, onCreated }: { backendId: string; onCreated?: () => void }) {
+  const router = useRouter()
+  const [open, setOpen] = useState(false)
+  const [values, setValues] = useState<Record<string, string>>({})
+  const [fkField, setFkField] = useState<string | null>(null)
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  // Not gated by "enabled: open" anymore - the trigger button itself
+  // needs metadata.permissions.canCreate before it can decide whether
+  // to render at all, not just once the dialog is already open.
+  const { data: metadata } = useQuery({
+    queryKey: ["chunk-meta", backendId],
+    queryFn: () => fetchChunkMetadata(backendId),
+  })
+
+  function handleOpenChange(next: boolean) {
+    setOpen(next)
+    if (next) {
+      setValues({})
+      setError(null)
+      setFkField(null)
+    }
+  }
+
+  async function handleSubmit() {
+    if (!metadata) return
+    setSubmitting(true)
+    setError(null)
+    try {
+      const entries = metadata.columns.map((column) => `${column.column}:${values[column.column] ?? ""}`)
+      const res = await fetch(`/api/dynamic-api/${encodeURIComponent(backendId)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          requestName: "create",
+          userId: "demo-user",
+          create: `CREATE(${entries.join(",")})`,
+        }),
+      })
+      const body = await res.json()
+      if (!res.ok) {
+        throw new Error(body?.error ?? "Request failed")
+      }
+      setOpen(false)
+      router.refresh()
+      onCreated?.()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Request failed")
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const fkColumn = metadata?.columns.find((column) => column.column === fkField)
+
+  // Fail closed, same as the guard itself: no metadata yet, or metadata
+  // whose permissions explicitly say this user can't create, means no
+  // button - not a disabled one, not an error message, just nothing.
+  // "permissions" being entirely absent (an older/uncovered chunk) is
+  // NOT treated as "no" - only an explicit "canCreate: false" hides it.
+  if (!metadata || metadata.permissions?.canCreate === false) {
+    return null
+  }
+
+  return (
+    <>
+      <Dialog open={open} onOpenChange={handleOpenChange}>
+        <DialogTrigger render={<Button size="sm" />}>
+          <Plus aria-hidden className="size-3.5" />
+          Create
+        </DialogTrigger>
+        <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-md">
+          <DialogHeader className="shrink-0">
+            <DialogTitle>
+              Create <span className="font-mono">{backendId}</span>
+            </DialogTitle>
+          </DialogHeader>
+
+          <div className="min-h-56 flex-1 overflow-y-auto">
+            {metadata.columns.length === 0 && (
+              <p className="text-sm text-admin-muted">This resource has no declared fields.</p>
+            )}
+
+            {metadata.columns.length > 0 && (
+              <div className="flex flex-col gap-3">
+                {metadata.columns.map((column) => (
+                <div key={column.column} className="flex flex-col gap-1">
+                  <label className="text-xs font-medium text-admin-muted">{column.column}</label>
+                  {column.keyType === "foreign" && column.backendChunkReference ? (
+                    <button
+                      type="button"
+                      onClick={() => setFkField(column.column)}
+                      className="rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-left text-sm text-admin-text hover:bg-admin-surface-soft"
+                    >
+                      {values[column.column] || `Select from ${column.backendChunkReference}…`}
+                    </button>
+                  ) : column.keyType === "primary" ? (
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={values[column.column] ?? ""}
+                        onChange={(event) => setValues((v) => ({ ...v, [column.column]: event.target.value }))}
+                        className="min-w-0 flex-1 rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-sm text-admin-text focus:outline-none focus:ring-2 focus:ring-admin-primary"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setValues((v) => ({ ...v, [column.column]: crypto.randomUUID() }))}
+                        className="shrink-0 rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-xs font-medium text-admin-text hover:bg-admin-surface-soft"
+                      >
+                        Generate
+                      </button>
+                    </div>
+                  ) : (
+                    <input
+                      type="text"
+                      value={values[column.column] ?? ""}
+                      onChange={(event) => setValues((v) => ({ ...v, [column.column]: event.target.value }))}
+                      className="rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-sm text-admin-text focus:outline-none focus:ring-2 focus:ring-admin-primary"
+                    />
+                  )}
+                </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {error && <p className="shrink-0 text-sm text-destructive">{error}</p>}
+
+          <DialogFooter className="shrink-0">
+            <Button variant="outline" type="button" onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="button" disabled={submitting} onClick={handleSubmit}>
+              {submitting ? "Creating…" : "Create"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {fkColumn?.backendChunkReference && fkColumn.backendChunkReferenceField && (
+        <ForeignKeyPickerDialog
+          open={fkField !== null}
+          onOpenChange={(next) => {
+            if (!next) setFkField(null)
+          }}
+          backendId={fkColumn.backendChunkReference}
+          referenceField={fkColumn.backendChunkReferenceField}
+          value={values[fkColumn.column] || undefined}
+          onSelect={(value) => {
+            setValues((v) => ({ ...v, [fkColumn.column]: value }))
+            setFkField(null)
+          }}
+        />
+      )}
+    </>
+  )
+}

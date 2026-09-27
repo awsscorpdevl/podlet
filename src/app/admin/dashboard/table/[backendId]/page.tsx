@@ -5,6 +5,8 @@ import { SESSION_COOKIE_NAME, SessionStoreUnavailableError, getSession } from "@
 import { QueryProvider } from "./query-provider"
 import { UniqueFieldDropdown } from "./unique-field-dropdown"
 import { SearchBox } from "./search-box"
+import { CreateRecordDialog } from "./create-record-dialog"
+import { UpdateRecordDialog } from "./update-record-dialog"
 
 // Server-rendered table: fetches server-side straight from
 // sort/limit/page/filter in the URL, no client JS needed for the table
@@ -119,10 +121,11 @@ export default async function BackendTablePage({
     <div className="min-h-svh bg-admin-bg p-6">
       <div className="mx-auto max-w-5xl">
         <h1 className="mb-4 text-2xl font-bold text-admin-text">{backendId}</h1>
-        <div className="mb-4">
-          <SearchBox />
-        </div>
         <QueryProvider>
+          <div className="mb-4 flex items-center justify-between gap-2">
+            <SearchBox />
+            <CreateRecordDialog backendId={backendId} />
+          </div>
           <div className="overflow-x-auto rounded-xl border border-admin-border bg-admin-surface">
             <table className="w-full text-left text-sm">
               <thead className="bg-admin-surface-soft text-admin-muted">
@@ -132,6 +135,7 @@ export default async function BackendTablePage({
                       <UniqueFieldDropdown backendId={backendId} field={column} />
                     </th>
                   ))}
+                  {columns.length > 0 && <th className="w-px px-4 py-3" />}
                 </tr>
               </thead>
               <tbody>
@@ -142,6 +146,11 @@ export default async function BackendTablePage({
                         {String(row[column] ?? "")}
                       </td>
                     ))}
+                    {columns.length > 0 && (
+                      <td className="whitespace-nowrap px-4 py-3">
+                        <UpdateRecordDialog backendId={backendId} row={row} />
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>

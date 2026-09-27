@@ -15,6 +15,13 @@ export interface GuardRawParams {
   filter?: string
   field?: string
   search?: string
+  create?: string
+  update?: string
+  // Which row "update" targets - never part of the "update" DSL string
+  // itself (that string is only the partial set of fields actually
+  // changing), same reason FILTER/SEARCH/SORT keep their own args
+  // separate rather than folding a row-identity concept into them.
+  id?: string
 }
 
 // Extracts userId, looks up that user's permission record for the
@@ -36,6 +43,59 @@ function extractUserId(headerUserId: string | null, rawUserId: string | undefine
 
 function findPermission(chunkId: string, userId: string): PermissionRecord | undefined {
   return permissionDb.records.find((record) => record.chunkId === chunkId && record.userId === userId)
+}
+
+// FieldPermission.field is stored "alias.column" (matches the exact
+// shape "permittedFields"/SORT/FILTER already need for their own
+// alias-qualified column refs - see permission-db.ts's own comment).
+// CREATE/UPDATE's "field:value" DSL never uses that shape though -
+// those field names resolve straight to a chunk's own "{{name}}"
+// variables, which can't contain a "." - so they're always bare column
+// names. This strips the alias back off so either side can be compared
+// against the other without every caller re-deriving it.
+function stripFieldAlias(field: string): string {
+  const dotIndex = field.lastIndexOf(".")
+  return dotIndex === -1 ? field : field.slice(dotIndex + 1)
+}
+
+// What a "meta" (GET) request hands back alongside a chunk's own
+// column metadata - not query-shaping like applyPermissionGuard's
+// result, just a plain description of what THIS user is allowed to do
+// on THIS chunk, so a frontend building a create/update form knows
+// which fields to even offer without guessing from a failed write.
+export interface FieldPermissionSummary {
+  field: string
+  canRead: boolean
+  canUpdate: boolean
+}
+
+export interface PermissionSummary {
+  canCreate: boolean
+  canDelete: boolean
+  fields: FieldPermissionSummary[]
+}
+
+// Same userId resolution (header or raw param) and same "fail closed"
+// rule as applyPermissionGuard - a metadata request for a chunk you
+// have no permission record for shouldn't quietly describe one either.
+export function getPermissionSummary(chunkId: string, rawUserId: string | undefined, headerUserId: string | null = null): PermissionSummary {
+  const userId = extractUserId(headerUserId, rawUserId)
+  if (!userId) {
+    throw new Error(`permission guard: no userId provided (send "x-user-id" header or a "userId")`)
+  }
+  const record = findPermission(chunkId, userId)
+  if (!record) {
+    throw new Error(`permission guard: no permission record for user "${userId}" on chunk "${chunkId}"`)
+  }
+  return {
+    canCreate: record.canCreate,
+    canDelete: record.canDelete,
+    // Stripped back to a bare column name (see stripFieldAlias) - a
+    // frontend matches this against metadata.columns[].column (also
+    // bare, since that's what CREATE/UPDATE's own DSL needs), not
+    // against the "alias.column" shape this is stored in.
+    fields: record.fields.map((field) => ({ field: stripFieldAlias(field.field), canRead: field.canRead, canUpdate: field.canUpdate })),
+  }
 }
 
 // "SORT(field:direction,field:direction)" - what the frontend sends to
@@ -246,6 +306,16 @@ function parseSearchParam(raw: string): { term: string; field: string } {
   return { term, field }
 }
 
+// Escapes a value for embedding as a quoted string literal in the
+// compiler's own DSL text (see compiler.ts's readString: "\\" escapes
+// the next character literally) - backslashes first, so escaping the
+// quote character doesn't get re-escaped by the backslash step after
+// it. Without this, a search term containing a literal `"` or `\`
+// would break the condition text the compiler tries to parse.
+function escapeDslString(value: string): string {
+  return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')
+}
+
 // Builds a dynamic CONDITION fragment for a SEARCH request, scoped to
 // only the fields this user can read - "*" searches every readable
 // field (an OR-group, one LIKE per field - see OrGroupNode in
@@ -256,6 +326,14 @@ function parseSearchParam(raw: string): { term: string; field: string } {
 // the request). Returns an empty object (no "searchCondition" key) when
 // nothing survives, so the chunk's own bare "{{_searchCondition}}" -
 // declared optional, no default - drops out cleanly.
+//
+// The value itself is written as a quoted STRING literal directly in
+// the condition text (e.g. `S.name LIKE "%a%"`), not a "{{name}}"
+// variable - this is a fully self-contained, "ready" condition with
+// nothing left to resolve. It's still never pasted into raw SQL
+// though: compiler.ts's "literal" ConditionOperand always binds it as
+// a real query parameter, so this stays injection-safe the same way
+// "{{name}}" resolution always has.
 function buildPermittedSearch(record: PermissionRecord, rawSearchParam: string | undefined): Record<string, unknown> {
   if (!rawSearchParam) {
     return {}
@@ -268,11 +346,76 @@ function buildPermittedSearch(record: PermissionRecord, rawSearchParam: string |
     return {}
   }
 
-  const conditionParts = fields.map((f) => `${f} LIKE {{_searchTerm}}`)
+  const literal = `"${escapeDslString(`%${term}%`)}"`
+  const conditionParts = fields.map((f) => `${f} LIKE ${literal}`)
   return {
     searchCondition: conditionParts.length > 1 ? `(${conditionParts.join(" OR ")})` : conditionParts[0],
-    searchTerm: `%${term}%`,
   }
+}
+
+// "CREATE(field1:value1,field2:value2)" - the fields+values a client
+// wants to insert, sent as one string the same way SEARCH/FILTER/SORT
+// already are. Same limitation as those: splitting on "," can't tell a
+// literal comma inside a value apart from the separator between
+// entries - not addressed here either, consistent with the rest of
+// this file's mini-parsers.
+function parseCreateParam(raw: string): Record<string, string> {
+  const match = raw.trim().match(/^CREATE\((.*)\)$/i)
+  if (!match) {
+    throw new Error(`permission guard: "create" must look like "CREATE(field:value,...)", got "${raw}"`)
+  }
+  const body = match[1].trim()
+  const result: Record<string, string> = {}
+  if (body.length === 0) {
+    return result
+  }
+  for (const entry of body.split(",")) {
+    const colonIndex = entry.indexOf(":")
+    if (colonIndex === -1) {
+      throw new Error(`permission guard: "create" entry "${entry.trim()}" must look like "field:value"`)
+    }
+    const field = entry.slice(0, colonIndex).trim()
+    const value = entry.slice(colonIndex + 1).trim()
+    if (!field) {
+      throw new Error(`permission guard: "create" has an empty field name in "${entry}"`)
+    }
+    result[field] = value
+  }
+  return result
+}
+
+// "UPDATE(field1:value1,field2:value2)" - same "field:value,..." shape
+// as CREATE, but deliberately partial by construction: whatever fields
+// the caller includes are the only ones that change, and this parser
+// doesn't know or enforce which fields a chunk's own UPDATE query
+// declares - a field left out simply isn't part of the returned map,
+// which is what lets the compiled chunk's own optional "{{_field}}"
+// VALUES(...) entries drop out of the SET clause instead of being
+// overwritten with something. Same comma-splitting caveat as
+// parseCreateParam.
+function parseUpdateParam(raw: string): Record<string, string> {
+  const match = raw.trim().match(/^UPDATE\((.*)\)$/i)
+  if (!match) {
+    throw new Error(`permission guard: "update" must look like "UPDATE(field:value,...)", got "${raw}"`)
+  }
+  const body = match[1].trim()
+  const result: Record<string, string> = {}
+  if (body.length === 0) {
+    return result
+  }
+  for (const entry of body.split(",")) {
+    const colonIndex = entry.indexOf(":")
+    if (colonIndex === -1) {
+      throw new Error(`permission guard: "update" entry "${entry.trim()}" must look like "field:value"`)
+    }
+    const field = entry.slice(0, colonIndex).trim()
+    const value = entry.slice(colonIndex + 1).trim()
+    if (!field) {
+      throw new Error(`permission guard: "update" has an empty field name in "${entry}"`)
+    }
+    result[field] = value
+  }
+  return result
 }
 
 // Fail closed: no userId, or no matching record, means no permission -
@@ -288,6 +431,53 @@ export function applyPermissionGuard(chunkId: string, raw: GuardRawParams, heade
   const record = findPermission(chunkId, userId)
   if (!record) {
     throw new Error(`permission guard: no permission record for user "${userId}" on chunk "${chunkId}"`)
+  }
+
+  // "create" is a distinct request shape from the rest of this guard -
+  // just canCreate (stored on the record but never checked before
+  // this) plus the parsed field:value pairs, not permittedFields/sort/
+  // filter/search/field - so it's handled as its own early return
+  // rather than folded into the read-shaped logic below. Not this
+  // guard's job to check that every field the chunk's CREATE(...)
+  // query needs was actually sent - a missing required "{{name}}" is
+  // the compiler's own concern (resolveVariable already throws a clear
+  // error for that), not something to duplicate here.
+  if (raw.create) {
+    if (!record.canCreate) {
+      throw new Error(`permission guard: user "${userId}" cannot create on chunk "${chunkId}"`)
+    }
+    return parseCreateParam(raw.create)
+  }
+
+  // "update" is the same kind of distinct, non-read-shaped request as
+  // "create" above, with two differences: (1) it's genuinely partial -
+  // only the fields actually sent are checked/returned, everything else
+  // is left for the compiled chunk's own optional "{{_field}}" to drop
+  // out of its SET clause untouched; (2) unlike create (where every
+  // field, including the primary key, is caller-supplied and unchecked
+  // here), an update needs to know WHICH row - "id" travels as its own
+  // top-level value, never inside the "update" field:value list itself,
+  // and is passed through into systemContext so the chunk's own
+  // required "{{id}}" CONDITION can resolve it. Each field being
+  // written is checked against that field's own per-field "canUpdate" -
+  // the first thing in this guard to actually read that flag, which
+  // until now was only ever stored, never enforced.
+  if (raw.update) {
+    if (!raw.id) {
+      throw new Error(`permission guard: "update" requires an "id" naming the row being updated`)
+    }
+    const fields = parseUpdateParam(raw.update)
+    const fieldNames = Object.keys(fields)
+    if (fieldNames.length === 0) {
+      throw new Error(`permission guard: "update" must include at least one field:value pair`)
+    }
+    for (const field of fieldNames) {
+      const entry = record.fields.find((f) => stripFieldAlias(f.field) === field)
+      if (!entry || !entry.canUpdate) {
+        throw new Error(`permission guard: user "${userId}" cannot update field "${field}" on chunk "${chunkId}"`)
+      }
+    }
+    return { ...fields, id: raw.id }
   }
 
   const permittedFields = record.fields

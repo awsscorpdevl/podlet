@@ -31,12 +31,12 @@ interface UniqueValuesPage {
   total: number
 }
 
-async function fetchUniqueValues(backendId: string, field: string, search: string, pageParam: number): Promise<UniqueValuesPage> {
+export async function fetchUniqueValues(backendId: string, field: string, search: string, pageParam: number): Promise<UniqueValuesPage> {
   const res = await fetch(`/api/dynamic-api/${encodeURIComponent(backendId)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      requestName: "unique-values",
+      requestName: "distinct-values",
       userId: "demo-user",
       field,
       ...(search ? { search: `SEARCH(${search}:[${field}])` } : {}),
@@ -137,7 +137,7 @@ export function UniqueFieldDropdown({ backendId, field }: { backendId: string; f
   const searchParams = useSearchParams()
 
   const { data, error, isPending, isFetchingNextPage, hasNextPage, fetchNextPage } = useInfiniteQuery({
-    queryKey: ["unique-values", backendId, field, search],
+    queryKey: ["distinct-values", backendId, field, search],
     queryFn: ({ pageParam }) => fetchUniqueValues(backendId, field, search, pageParam),
     initialPageParam: 1,
     getNextPageParam: (lastPage, allPages) => {

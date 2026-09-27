@@ -194,20 +194,20 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   try {
     const chunk = toChunk(resource, requestName)
 
-    // "get"/"distinct-values"/"create"/"update" all read every guard-
-    // relevant value straight off the same JSON body through the one
-    // applyPermissionGuard - see GuardRawParams, which doesn't care
-    // which requestName sent them (a "create"/"update" body just sends
-    // "create"/"update" instead of sort/filter/etc., and the guard
+    // "get"/"distinct-values"/"create"/"update"/"delete" all read every
+    // guard-relevant value straight off the same JSON body through the
+    // one applyPermissionGuard - see GuardRawParams, which doesn't care
+    // which requestName sent them (a "create"/"update"/"delete" body
+    // just sends that instead of sort/filter/etc., and the guard
     // branches on that itself). Every other requestName still gets the
-    // same "*" stub systemContext it always did - real guard coverage
-    // for delete is separate, later work.
+    // same "*" stub systemContext it always did.
     let systemContext: Record<string, unknown>
     switch (requestName) {
       case "get":
       case "distinct-values":
       case "create":
       case "update":
+      case "delete":
         systemContext = { ...applyPermissionGuard(backendId, body as GuardRawParams, request.headers.get("x-user-id")) }
         break
       default:

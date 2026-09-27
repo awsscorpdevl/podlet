@@ -22,6 +22,7 @@ export interface GuardRawParams {
   // changing), same reason FILTER/SEARCH/SORT keep their own args
   // separate rather than folding a row-identity concept into them.
   id?: string
+  delete?: string
 }
 
 // Extracts userId, looks up that user's permission record for the
@@ -418,6 +419,40 @@ function parseUpdateParam(raw: string): Record<string, string> {
   return result
 }
 
+// "DELETE(CONDITION(field:value))" or "DELETE(CONDITION(field:[v1,v2]))"
+// - unlike CREATE/UPDATE's own "field:value,..." list (several
+// independent fields), a delete only ever targets ROWS by one field,
+// either a single value (delete one row) or a bracketed list (delete
+// several at once, same "field:[v1,v2]" shape FILTER already uses for
+// its own value lists) - so a bare value is normalized into a
+// one-element list here, letting the rest of this guard (and the
+// compiled chunk's own CONDITION(alias.pk IN {{id}})) treat "one" and
+// "several" identically.
+function parseDeleteParam(raw: string): { field: string; values: string[] } {
+  const match = raw.trim().match(/^DELETE\(CONDITION\((.*)\)\)$/i)
+  if (!match) {
+    throw new Error(`permission guard: "delete" must look like "DELETE(CONDITION(field:value))" or "DELETE(CONDITION(field:[v1,v2]))", got "${raw}"`)
+  }
+  const body = match[1].trim()
+  const colonIndex = body.indexOf(":")
+  if (colonIndex === -1) {
+    throw new Error(`permission guard: "delete" condition must look like "field:value" or "field:[v1,v2]"`)
+  }
+  const field = body.slice(0, colonIndex).trim()
+  const rawValue = body.slice(colonIndex + 1).trim()
+  if (!field) {
+    throw new Error(`permission guard: "delete" has an empty field name`)
+  }
+  const listMatch = rawValue.match(/^\[(.*)\]$/)
+  const values = listMatch
+    ? listMatch[1].split(",").map((value) => value.trim()).filter((value) => value.length > 0)
+    : [rawValue]
+  if (values.length === 0) {
+    throw new Error(`permission guard: "delete" condition for field "${field}" has no values`)
+  }
+  return { field, values }
+}
+
 // Fail closed: no userId, or no matching record, means no permission -
 // "missing" and "full access" must never look the same, the same
 // principle CodeGeneration's own required "{{name}}" variables already
@@ -478,6 +513,31 @@ export function applyPermissionGuard(chunkId: string, raw: GuardRawParams, heade
       }
     }
     return { ...fields, id: raw.id }
+  }
+
+  // "delete" only ever needs the coarse "canDelete" flag - same
+  // reasoning as "create"'s own coarse "canCreate" check, not the
+  // per-field checks "update" needs (removing a row isn't writing to
+  // one particular field). The targeted field is still checked against
+  // "canRead" though - the compiled chunk's own CONDITION(...) always
+  // targets its primary key column ("{{id}}", see
+  // backend-chunk-sync.service.ts's DELETE pipeline), so "field" here
+  // must literally be "id"; anything else can't be mapped onto that
+  // condition and is rejected rather than silently deleting by the
+  // wrong column.
+  if (raw.delete) {
+    if (!record.canDelete) {
+      throw new Error(`permission guard: user "${userId}" cannot delete on chunk "${chunkId}"`)
+    }
+    const { field, values } = parseDeleteParam(raw.delete)
+    if (field !== "id") {
+      throw new Error(`permission guard: "delete" can only target the primary key field "id", got "${field}"`)
+    }
+    const entry = record.fields.find((f) => stripFieldAlias(f.field) === field)
+    if (!entry || !entry.canRead) {
+      throw new Error(`permission guard: field "${field}" is not readable, cannot delete by it`)
+    }
+    return { id: values }
   }
 
   const permittedFields = record.fields

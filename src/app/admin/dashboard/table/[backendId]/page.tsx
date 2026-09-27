@@ -3,19 +3,16 @@ import { headers, cookies } from "next/headers"
 import { redirect } from "next/navigation"
 import { SESSION_COOKIE_NAME, SessionStoreUnavailableError, getSession } from "@/lib/auth/session"
 import { QueryProvider } from "./query-provider"
-import { UniqueFieldDropdown } from "./unique-field-dropdown"
-import { SearchBox } from "./search-box"
-import { CreateRecordDialog } from "./create-record-dialog"
-import { UpdateRecordDialog } from "./update-record-dialog"
+import { MainTable } from "./main-table"
 
-// Server-rendered table: fetches server-side straight from
-// sort/limit/page/filter in the URL, no client JS needed for the table
-// or its pagination (plain links, like before). The one exception is
-// each column header's UniqueFieldDropdown - a small client island for
-// the sort/filter-by-value menu, wrapped in QueryProvider so those
-// islands have a QueryClient to fetch their own scrollable value lists
-// with, without the surrounding table needing to be a client component
-// at all.
+// Rows/columns are still fetched server-side straight from
+// sort/limit/page/filter in the URL (pagination below stays plain
+// links, no client JS needed for that). The table itself, though, is
+// MainTable - a client component, since bulk delete needs a checkbox
+// per row and shared "is delete mode on, what's checked" state across
+// the whole table plus the button beside "Create," and a Server
+// Component can't hold that. Wrapped in QueryProvider so it (and each
+// column header's UniqueFieldDropdown) has a QueryClient to fetch with.
 
 const PAGE_SIZE_OPTIONS = [5, 10, 25, 50]
 
@@ -122,41 +119,7 @@ export default async function BackendTablePage({
       <div className="mx-auto max-w-5xl">
         <h1 className="mb-4 text-2xl font-bold text-admin-text">{backendId}</h1>
         <QueryProvider>
-          <div className="mb-4 flex items-center justify-between gap-2">
-            <SearchBox />
-            <CreateRecordDialog backendId={backendId} />
-          </div>
-          <div className="overflow-x-auto rounded-xl border border-admin-border bg-admin-surface">
-            <table className="w-full text-left text-sm">
-              <thead className="bg-admin-surface-soft text-admin-muted">
-                <tr>
-                  {columns.map((column) => (
-                    <th key={column} className="whitespace-nowrap px-4 py-3 font-medium">
-                      <UniqueFieldDropdown backendId={backendId} field={column} />
-                    </th>
-                  ))}
-                  {columns.length > 0 && <th className="w-px px-4 py-3" />}
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((row, index) => (
-                  <tr key={index} className="border-t border-admin-border">
-                    {columns.map((column) => (
-                      <td key={column} className="whitespace-nowrap px-4 py-3 text-admin-text">
-                        {String(row[column] ?? "")}
-                      </td>
-                    ))}
-                    {columns.length > 0 && (
-                      <td className="whitespace-nowrap px-4 py-3">
-                        <UpdateRecordDialog backendId={backendId} row={row} />
-                      </td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {rows.length === 0 && <p className="px-4 py-6 text-center text-admin-muted">No rows.</p>}
-          </div>
+          <MainTable backendId={backendId} columns={columns} rows={rows} />
         </QueryProvider>
 
         <div className="mt-4 flex items-center justify-between">

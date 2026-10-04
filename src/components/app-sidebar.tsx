@@ -1,0 +1,87 @@
+"use client"
+
+import * as React from "react"
+import Link from "next/link"
+import { GraduationCapIcon, LayoutDashboardIcon, TableIcon, UsersIcon } from "lucide-react"
+
+import { NavMain } from "@/components/nav-main"
+import { NavUser } from "@/components/nav-user"
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarGroup,
+  SidebarHeader,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarRail,
+} from "@/components/ui/sidebar"
+
+// Hardcoded for now - orchestration-backend already has 11 real
+// fundamental chunks (see its own backend_chunks table), but there's
+// no "list every chunk" page in podlet yet, so this is just the ones
+// the admin table UI has actually been built and tested against this
+// session. Swap for a fetched list once that page exists.
+const TABLES = [
+  { title: "Students", url: "/admin/dashboard/table/students" },
+  { title: "Academic Classes", url: "/admin/dashboard/table/academic-class" },
+  { title: "Users", url: "/admin/dashboard/table/user" },
+]
+
+export function AppSidebar({
+  email,
+  ...props
+}: { email: string } & React.ComponentProps<typeof Sidebar>) {
+  return (
+    <Sidebar collapsible="icon" {...props}>
+      <SidebarHeader>
+        <SidebarMenu>
+          <SidebarMenuItem>
+            <SidebarMenuButton size="lg" render={<Link href="/admin/dashboard" />}>
+              <div className="flex aspect-square size-8 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">
+                <GraduationCapIcon className="size-4" />
+              </div>
+              <div className="grid flex-1 text-left text-sm leading-tight">
+                <span className="truncate font-medium">Welkin Admin</span>
+              </div>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        </SidebarMenu>
+      </SidebarHeader>
+      <SidebarContent>
+        <SidebarGroup>
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <SidebarMenuButton tooltip="Dashboard" render={<Link href="/admin/dashboard" />}>
+                <LayoutDashboardIcon />
+                <span>Dashboard</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+            <SidebarMenuItem>
+              <SidebarMenuButton tooltip="Team" render={<Link href="/admin/dashboard/team" />}>
+                <UsersIcon />
+                <span>Team</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarGroup>
+        <NavMain
+          items={[
+            {
+              title: "Tables",
+              url: "#",
+              icon: <TableIcon />,
+              isActive: true,
+              items: TABLES,
+            },
+          ]}
+        />
+      </SidebarContent>
+      <SidebarFooter>
+        <NavUser email={email} />
+      </SidebarFooter>
+      <SidebarRail />
+    </Sidebar>
+  )
+}

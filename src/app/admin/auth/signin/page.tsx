@@ -1,7 +1,7 @@
 "use client"
 
 import Link from "next/link"
-import { useRouter } from "next/navigation"
+import { useRouter, useSearchParams } from "next/navigation"
 import { useState } from "react"
 import { Loader2, LogIn } from "lucide-react"
 import { AuthFormHeader } from "@/components/auth/auth-form-header"
@@ -12,8 +12,21 @@ import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { cn } from "cn"
 
+// "rd" came off proxy.ts's own redirect (the protected page a signed-
+// out visitor actually wanted) and is attacker-controllable client
+// input - only ever follow it back into "/admin/dashboard" itself, not
+// an absolute URL or a protocol-relative "//evil.com" one, which is
+// what an unchecked redirect target would otherwise allow.
+function sanitizeRedirectTarget(raw: string | null): string {
+  if (!raw || !raw.startsWith("/admin/dashboard")) {
+    return "/admin/dashboard"
+  }
+  return raw
+}
+
 export default function SigninPage() {
   const router = useRouter()
+  const searchParams = useSearchParams()
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
   const [loading, setLoading] = useState(false)
@@ -34,7 +47,7 @@ export default function SigninPage() {
         setServerError(data?.error ?? "Something went wrong. Please try again.")
         return
       }
-      router.push("/admin/dashboard")
+      router.push(sanitizeRedirectTarget(searchParams.get("rd")))
     } finally {
       setLoading(false)
     }

@@ -21,6 +21,23 @@ function findPermission(chunkId: string, userId: string): PermissionRecord | und
   return permissionDb.records.find((record) => record.chunkId === chunkId && record.userId === userId)
 }
 
+// The complete, closed set of requestNames this guard understands -
+// kept internal (not part of applyInputTypeGuard's own public
+// signature), so callers (route.ts) keep passing a plain string and
+// need no change; narrowing happens inside the guard itself.
+type RequestName = "get" | "create" | "update" | "delete" | "distinct-values" | "meta"
+
+function isRequestName(value: string): value is RequestName {
+  return (
+    value === "get" ||
+    value === "create" ||
+    value === "update" ||
+    value === "delete" ||
+    value === "distinct-values" ||
+    value === "meta"
+  )
+}
+
 // A query's own declared "inputType" (see route.ts's ResourceQuery.
 // inputType) is what drives this guard - no DSL strings, no requestName-
 // shaped guesswork beyond the few genuinely requestName-level
@@ -122,31 +139,57 @@ export function applyInputTypeGuard(
     throw new Error(`permission guard: no permission record for user "${userId}" on chunk "${chunkId}"`)
   }
 
+  // This guard only ever knows how to handle exactly these 6 - anything
+  // else (a typo, a made-up name) throws here rather than silently
+  // falling through with no special treatment. Narrowing requestName to
+  // this closed union (via the "value is RequestName" guard above) also
+  // means the switch below can be made genuinely exhaustive - see its
+  // own "never" default.
+  if (!isRequestName(requestName)) {
+    throw new Error(`permission guard: unknown requestName "${requestName}"`)
+  }
+
   const readableFields = new Set(record.fields.filter((field) => field.canRead).map((field) => field.field))
   const systemContext: Record<string, unknown> = {}
   const entries = Object.entries(inputType ?? {})
 
-  if (requestName === "create" && !record.canCreate) {
-    throw new Error(`permission guard: user "${userId}" cannot create on chunk "${chunkId}"`)
-  }
-
-  if (requestName === "delete" && !record.canDelete) {
-    throw new Error(`permission guard: user "${userId}" cannot delete on chunk "${chunkId}"`)
-  }
-
-  if (requestName === "update") {
-    for (const [key, definition] of entries) {
-      if (key === "id" || definition.source !== "client" || definition.type !== "TEXT") {
-        continue
+  switch (requestName) {
+    case "create":
+      if (!record.canCreate) {
+        throw new Error(`permission guard: user "${userId}" cannot create on chunk "${chunkId}"`)
       }
-      const requested = raw[key]
-      if (typeof requested === "undefined") {
-        continue
+      break
+    case "delete":
+      if (!record.canDelete) {
+        throw new Error(`permission guard: user "${userId}" cannot delete on chunk "${chunkId}"`)
       }
-      const entry = record.fields.find((field) => stripFieldAlias(field.field) === key)
-      if (!entry || !entry.canUpdate) {
-        throw new Error(`permission guard: user "${userId}" cannot update field "${key}" on chunk "${chunkId}"`)
+      break
+    case "update":
+      for (const [key, definition] of entries) {
+        if (key === "id" || definition.source !== "client" || definition.type !== "TEXT") {
+          continue
+        }
+        const requested = raw[key]
+        if (typeof requested === "undefined") {
+          continue
+        }
+        const entry = record.fields.find((field) => stripFieldAlias(field.field) === key)
+        if (!entry || !entry.canUpdate) {
+          throw new Error(`permission guard: user "${userId}" cannot update field "${key}" on chunk "${chunkId}"`)
+        }
       }
+      break
+    // No guard-level gate of their own - "get"/"distinct-values" are
+    // governed entirely by their own inputType entries (permittedFields,
+    // per-field FIELD checks, etc.), and "meta" takes no guarded input
+    // at all.
+    case "get":
+    case "distinct-values":
+    case "meta":
+      break
+    default: {
+      const unhandled: never = requestName
+      throw new Error(`permission guard: unhandled requestName "${unhandled}"`)
     }
   }
 
@@ -160,69 +203,112 @@ export function applyInputTypeGuard(
     return definition.variable.startsWith("_") ? definition.variable.slice(1) : definition.variable
   }
 
+  // A switch on "type" alone (not the "source && type" pair the old
+  // if-chain checked) - each case still checks "source" itself where it
+  // matters, preserving the exact old behavior for a mismatched source
+  // (silently does nothing, same as the old chain falling through every
+  // if). What a switch buys over that chain is the "never" default
+  // below: every FieldType member needs its own case, so adding a new
+  // one without handling it here is a compile error, not a silent
+  // no-op.
   for (const [key, definition] of entries) {
     const systemContextKey = systemContextKeyFor(definition)
 
-    if (definition.source === "system" && definition.type === "FIELD_LIST") {
-      systemContext[systemContextKey] = Array.from(readableFields).join(",")
-      continue
-    }
-    if (definition.source === "client" && definition.type === "SORTING_LIST") {
-      const requested = raw[key]
-      if (!Array.isArray(requested)) {
+    switch (definition.type) {
+      case "FIELD_LIST":
+        if (definition.source === "system") {
+          systemContext[systemContextKey] = Array.from(readableFields).join(",")
+        }
         continue
-      }
-      const allowed = (requested as SortField[]).filter((entry) => readableFields.has(entry.field))
-      if (allowed.length > 0) {
-        systemContext[systemContextKey] = allowed.map((entry) => `${entry.field}:${entry.direction}`).join(",")
-      }
-      continue
-    }
-    if (definition.source === "client" && definition.type === "INTEGER") {
-      const requested = raw[key]
-      if (typeof requested === "number" && Number.isInteger(requested) && requested >= 0) {
-        systemContext[systemContextKey] = requested
-      }
-      continue
-    }
-    if (definition.source === "client" && definition.type === "CONDITION") {
-      const requested = raw[key]
-      if (typeof requested === "string" && requested.trim().length > 0) {
-        systemContext[systemContextKey] = requested
-      }
-      continue
-    }
-    if (definition.source === "client" && definition.type === "FIELD") {
-      const requested = raw[key]
-      if (typeof requested !== "string") {
-        continue
-      }
-      if (!readableFields.has(requested)) {
-        throw new Error(`permission guard: field "${requested}" is not readable`)
-      }
-      systemContext[systemContextKey] = requested
-      continue
-    }
-    if (definition.source === "client" && definition.type === "TEXT") {
-      const requested = raw[key]
-      if (typeof requested !== "string") {
-        if (definition.required) {
-          throw new Error(`permission guard: "${requestName}" requires "${key}"`)
+      case "SORTING_LIST": {
+        if (definition.source !== "client") {
+          continue
+        }
+        const requested = raw[key]
+        if (!Array.isArray(requested)) {
+          continue
+        }
+        const allowed = (requested as SortField[]).filter((entry) => readableFields.has(entry.field))
+        if (allowed.length > 0) {
+          systemContext[systemContextKey] = allowed.map((entry) => `${entry.field}:${entry.direction}`).join(",")
         }
         continue
       }
-      systemContext[systemContextKey] = requested
-      continue
-    }
-    if (definition.source === "client" && definition.type === "TEXT_LIST") {
-      const requested = raw[key]
-      if (!Array.isArray(requested) || requested.length === 0) {
-        if (definition.required) {
-          throw new Error(`permission guard: "${requestName}" requires "${key}"`)
+      case "INTEGER": {
+        if (definition.source !== "client") {
+          continue
+        }
+        const requested = raw[key]
+        if (typeof requested === "number" && Number.isInteger(requested) && requested >= 0) {
+          systemContext[systemContextKey] = requested
         }
         continue
       }
-      systemContext[systemContextKey] = requested
+      case "CONDITION": {
+        if (definition.source !== "client") {
+          continue
+        }
+        const requested = raw[key]
+        if (typeof requested === "string" && requested.trim().length > 0) {
+          systemContext[systemContextKey] = requested
+        }
+        continue
+      }
+      case "FIELD": {
+        if (definition.source !== "client") {
+          continue
+        }
+        const requested = raw[key]
+        if (typeof requested !== "string") {
+          continue
+        }
+        if (!readableFields.has(requested)) {
+          throw new Error(`permission guard: field "${requested}" is not readable`)
+        }
+        systemContext[systemContextKey] = requested
+        continue
+      }
+      case "TEXT": {
+        if (definition.source !== "client") {
+          continue
+        }
+        const requested = raw[key]
+        if (typeof requested !== "string") {
+          if (definition.required) {
+            throw new Error(`permission guard: "${requestName}" requires "${key}"`)
+          }
+          continue
+        }
+        systemContext[systemContextKey] = requested
+        continue
+      }
+      case "TEXT_LIST": {
+        if (definition.source !== "client") {
+          continue
+        }
+        const requested = raw[key]
+        if (!Array.isArray(requested) || requested.length === 0) {
+          if (definition.required) {
+            throw new Error(`permission guard: "${requestName}" requires "${key}"`)
+          }
+          continue
+        }
+        systemContext[systemContextKey] = requested
+        continue
+      }
+      // Always "system"-derived, resolved in the second pass below
+      // (needs this same query's already-resolved "FIELD" entry) - not
+      // handled in this first pass.
+      case "SORTING":
+        continue
+      // Unused - "page" is a plain "INTEGER" passthrough now (see
+      // FieldType's own comment); kept in the union, reserved.
+      case "PAGE":
+        continue
+      default: {
+        const unhandled: never = definition.type
+        throw new Error(`permission guard: unhandled FieldType "${unhandled}"`)
+      }
     }
   }
 

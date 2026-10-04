@@ -3,13 +3,10 @@
 import { useState } from "react"
 import type { ChunkMetadata } from "./chunk-metadata"
 
-// Shared between EmbeddedDataTable (the dialog-driven table, checkbox
-// column only appears once its own "Delete" is clicked) and MainTable
-// (checkboxes always visible, "Delete" just opens a confirm dialog) -
-// both need the same underlying "which rows are checked, what DSL does
-// that turn into, send it" logic, but present the checking/confirming
-// step differently, so that presentation stays local to each component
-// rather than baked in here.
+// MainTable's own delete logic (EmbeddedDataTable doesn't have bulk
+// delete) - kept as its own hook rather than inline so the "which rows
+// are checked, build the request, send it" logic stays separate from
+// how/when the confirm dialog gets shown.
 export function useDeleteSelection(backendId: string, metadata: ChunkMetadata | null | undefined, onDeleted: () => void) {
   const [checkedValues, setCheckedValues] = useState<Set<string>>(new Set())
   const [deleting, setDeleting] = useState(false)
@@ -22,15 +19,11 @@ export function useDeleteSelection(backendId: string, metadata: ChunkMetadata | 
   // looked up straight out of the row object it was rendered from.
   const rowIdentityKey = metadata && primaryKeyColumn ? `${metadata.alias}.${primaryKeyColumn.column}` : ""
 
-  // The literal DELETE(...) DSL this selection would send - a single id
-  // and a bracketed list are both valid (see permission-guard.ts's
-  // parseDeleteParam), so a one-row selection just skips the brackets.
-  const deleteDsl =
-    checkedValues.size > 0
-      ? `DELETE(CONDITION(${primaryKeyColumn?.column ?? "id"}:${
-          checkedValues.size > 1 ? `[${Array.from(checkedValues).join(",")}]` : Array.from(checkedValues)[0]
-        }))`
-      : ""
+  // Plain array, not a DSL string - matches applyInputTypeGuard's
+  // "TEXT_LIST"+"client" dispatch (see static-chunk.ts's "delete"
+  // inputType), which reads "id" straight off the body as a bulk-
+  // capable list, one value or several, no wrapper syntax either way.
+  const deleteIds = Array.from(checkedValues)
 
   function toggleRow(value: string) {
     setCheckedValues((prev) => {
@@ -62,7 +55,7 @@ export function useDeleteSelection(backendId: string, metadata: ChunkMetadata | 
       const res = await fetch(`/api/dynamic-api/${encodeURIComponent(backendId)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ requestName: "delete", userId: "demo-user", delete: deleteDsl }),
+        body: JSON.stringify({ requestName: "delete", userId: "demo-user", id: deleteIds }),
       })
       const body = await res.json()
       if (!res.ok) {
@@ -85,7 +78,6 @@ export function useDeleteSelection(backendId: string, metadata: ChunkMetadata | 
     deleteError,
     canDelete,
     rowIdentityKey,
-    deleteDsl,
     toggleRow,
     resetSelection,
     confirmDelete,

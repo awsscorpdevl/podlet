@@ -31,6 +31,32 @@ interface UniqueValuesPage {
   total: number
 }
 
+// A literal value embedded directly in condition text (see
+// permission-guard.ts's own escapeDslString / embedded-data-table.tsx's
+// own escapeConditionLiteral) - backslashes first, same order, so
+// escaping the quote character doesn't get re-escaped by the backslash
+// step after it.
+function escapeConditionLiteral(value: string): string {
+  return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')
+}
+
+// Direct values, not DSL strings - "field"/"limit" already were plain
+// values, "search" is now a raw "clientConditions" condition string
+// (see permission-guard.ts's own "CONDITION"+"client" handling) instead
+// of a "SEARCH(...)" string. Scoped to just this one field, not every
+// readable column the way the main table's own search is - distinct-
+// values is already entirely about this one field, so there's no other
+// column a "narrow down these values" search could mean.
+//
+// "page" is the request body's own literal OFFSET now, not a 1-based
+// page number the backend multiplies by limit itself (permission-
+// guard.ts's own "page" is just a plain "INTEGER"+"client" passthrough -
+// no special page-to-offset math happens there anymore) - "pageParam"
+// here is still 1-based (useInfiniteQuery's own convention), so it's
+// converted right before sending. Sending "pageParam" directly would
+// advance by 1 row per page instead of PAGE_SIZE, which is exactly what
+// was producing duplicate values (and duplicate React keys) across
+// "pages" that mostly overlapped.
 export async function fetchUniqueValues(backendId: string, field: string, search: string, pageParam: number): Promise<UniqueValuesPage> {
   const res = await fetch(`/api/dynamic-api/${encodeURIComponent(backendId)}`, {
     method: "POST",
@@ -39,9 +65,9 @@ export async function fetchUniqueValues(backendId: string, field: string, search
       requestName: "distinct-values",
       userId: "demo-user",
       field,
-      ...(search ? { search: `SEARCH(${search}:[${field}])` } : {}),
-      limit: `LIMIT(${PAGE_SIZE})`,
-      page: `PAGE(${pageParam})`,
+      ...(search ? { clientConditions: `${field} LIKE "%${escapeConditionLiteral(search)}%"` } : {}),
+      limit: PAGE_SIZE,
+      page: (pageParam - 1) * PAGE_SIZE,
     }),
   })
   const body = await res.json()
@@ -54,9 +80,8 @@ export async function fetchUniqueValues(backendId: string, field: string, search
 }
 
 // "FILTER(field:[v1,v2],field:[v3])" -> {field: [v1,v2]} - splitting on
-// "," has to skip commas INSIDE a field's own "[...]" list (same
-// reasoning as the guard's own parseFilterParam), since a field can now
-// have more than one selected value.
+// "," has to skip commas INSIDE a field's own "[...]" list, since a
+// field can now have more than one selected value.
 function parseActiveFilters(raw: string | null): Record<string, string[]> {
   if (!raw) {
     return {}

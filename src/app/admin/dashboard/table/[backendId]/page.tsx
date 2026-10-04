@@ -4,6 +4,8 @@ import { redirect } from "next/navigation"
 import { SESSION_COOKIE_NAME, SessionStoreUnavailableError, getSession } from "@/lib/auth/session"
 import { QueryProvider } from "./query-provider"
 import { MainTable } from "./main-table"
+import { buildClientConditions } from "./client-conditions"
+import type { ChunkMetadata } from "./chunk-metadata"
 
 // Rows/columns are still fetched server-side straight from
 // sort/limit/page/filter in the URL (pagination below stays plain
@@ -23,6 +25,73 @@ function parseNumberParam(raw: string | undefined, keyword: string): number | un
   }
   const match = raw.match(new RegExp(`^${keyword}\\((\\d+)\\)$`, "i"))
   return match ? Number(match[1]) : undefined
+}
+
+// The URL still encodes sort/filter/search as "SORT(...)"/"FILTER(...)"/
+// "SEARCH(...)" text (UniqueFieldDropdown's own convention, untouched -
+// buildHref below still writes it that way, and it's a fine, compact
+// way to keep this state in a shareable URL). The backend no longer
+// understands any of that though (see permission-guard.ts), so these
+// are parsed here, once, right before building the request - the same
+// "direct values, not DSL text" shape EmbeddedDataTable's own local
+// state never needed a parsing step for to begin with.
+function parseSortDsl(raw: string): { field: string; direction: string }[] {
+  const match = raw.match(/^SORT\((.*)\)$/i)
+  const body = match ? match[1].trim() : ""
+  if (!body) {
+    return []
+  }
+  return body.split(",").map((entry) => {
+    const [field, direction] = entry.split(":").map((part) => part.trim())
+    return { field, direction: direction || "asc" }
+  })
+}
+
+// "FILTER(field:[v1,v2],field2:[v3])" -> {field: [v1,v2], field2: [v3]} -
+// splitting on "," has to skip commas INSIDE a field's own "[...]" list.
+function parseFilterDsl(raw: string): Record<string, string[]> {
+  const match = raw.match(/^FILTER\((.*)\)$/i)
+  const body = match ? match[1].trim() : ""
+  if (!body) {
+    return {}
+  }
+  const entries: string[] = []
+  let depth = 0
+  let current = ""
+  for (const ch of body) {
+    if (ch === "[") depth++
+    if (ch === "]") depth--
+    if (ch === "," && depth === 0) {
+      entries.push(current)
+      current = ""
+      continue
+    }
+    current += ch
+  }
+  if (current.trim().length > 0) {
+    entries.push(current)
+  }
+  const result: Record<string, string[]> = {}
+  for (const entry of entries) {
+    const colonIndex = entry.indexOf(":")
+    if (colonIndex === -1) continue
+    const field = entry.slice(0, colonIndex).trim()
+    const listMatch = entry.slice(colonIndex + 1).trim().match(/^\[(.*)\]$/)
+    if (!field || !listMatch) continue
+    result[field] = listMatch[1]
+      .split(",")
+      .map((value) => value.trim())
+      .filter((value) => value.length > 0)
+  }
+  return result
+}
+
+// "SEARCH(term:[*])" -> "term" - this app's own UniqueFieldDropdown
+// always scopes to "*" (every known column), never one specific field.
+function parseSearchDsl(raw: string): string {
+  const match = raw.match(/^SEARCH\((.*)\)$/i)
+  const colonIndex = match ? match[1].indexOf(":") : -1
+  return colonIndex > 0 ? match![1].slice(0, colonIndex).trim() : ""
 }
 
 export default async function BackendTablePage({
@@ -57,10 +126,32 @@ export default async function BackendTablePage({
   const currentLimit = parseNumberParam(limit, "LIMIT") ?? 10
   const currentPage = parseNumberParam(page, "PAGE") ?? 1
 
+  // Search has no permission data of its own to scope "every readable
+  // field" against (see client-conditions.ts's own comment) - this
+  // fetch is what supplies that, the chunk's own declared columns under
+  // its alias, same "alias.column" shape the row data itself uses.
+  const metaRes = await fetch(`${origin}/api/dynamic-api/${encodeURIComponent(backendId)}?userId=demo-user`, { cache: "no-store" })
+  const metaBody = await metaRes.json()
+  const metadata: ChunkMetadata | null = metaRes.ok ? (metaBody.metadata ?? null) : null
+
+  const sortBy = sort ? parseSortDsl(sort) : []
+  const filters = filter ? parseFilterDsl(filter) : {}
+  const searchTerm = search ? parseSearchDsl(search) : ""
+  const knownColumns = metadata ? metadata.columns.map((column) => `${metadata.alias}.${column.column}`) : []
+  const clientConditions = buildClientConditions(filters, searchTerm, knownColumns)
+
   // The dynamic-api route is POST-only now - a "requestName" in the
   // body picks which of the resource's named queries to run, and for
-  // "get" every guard-relevant value (userId/sort/limit/page/filter)
-  // travels in that same body instead of the URL query string.
+  // "get" every guard-relevant value (userId/sortBy/limit/page/
+  // clientConditions) travels in that same body instead of the URL
+  // query string - see permission-guard.ts's applyInputTypeGuard.
+  //
+  // "page" is the request body's own literal OFFSET now, not a 1-based
+  // page number the backend multiplies by limit itself (applyInputType
+  // Guard's own "page" is just a plain "INTEGER"+"client" passthrough -
+  // no special page-to-offset math happens there anymore) -
+  // "currentPage" is still the URL's own 1-based page number, so it's
+  // converted right before sending.
   const res = await fetch(`${origin}/api/dynamic-api/${encodeURIComponent(backendId)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -68,11 +159,10 @@ export default async function BackendTablePage({
     body: JSON.stringify({
       requestName: "get",
       userId: "demo-user",
-      ...(sort ? { sort } : {}),
-      ...(filter ? { filter } : {}),
-      ...(search ? { search } : {}),
-      limit: `LIMIT(${currentLimit})`,
-      page: `PAGE(${currentPage})`,
+      ...(sortBy.length > 0 ? { sortBy } : {}),
+      ...(clientConditions ? { clientConditions } : {}),
+      limit: currentLimit,
+      page: (currentPage - 1) * currentLimit,
     }),
   })
   const body = await res.json()

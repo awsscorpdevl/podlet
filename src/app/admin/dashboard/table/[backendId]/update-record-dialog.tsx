@@ -99,18 +99,22 @@ export function UpdateRecordDialog({
     setError(null)
     try {
       // Only the fields that are actually editable AND actually changed
-      // from the row's own current value - matches the guard's own
-      // partial-by-construction UPDATE(...) parsing (see
-      // permission-guard.ts's parseUpdateParam), and avoids sending a
-      // no-op write for every field a user merely looked at.
-      const entries = visibleColumns
-        .filter((column) => canUpdateField(column) && values[column.column] !== rowValue(column.column))
-        .map((column) => `${column.column}:${values[column.column] ?? ""}`)
+      // from the row's own current value - "update" is partial by
+      // design (see permission-guard.ts), and this avoids sending a
+      // no-op write for every field a user merely looked at. Each one
+      // is its own top-level body property now, not a DSL string -
+      // matches applyInputTypeGuard's "TEXT"+"client" dispatch, which
+      // reads a field's value straight off the body under its own key.
+      const changedColumns = visibleColumns.filter(
+        (column) => canUpdateField(column) && values[column.column] !== rowValue(column.column)
+      )
 
-      if (entries.length === 0) {
+      if (changedColumns.length === 0) {
         setOpen(false)
         return
       }
+
+      const fields = Object.fromEntries(changedColumns.map((column) => [column.column, values[column.column] ?? ""]))
 
       const res = await fetch(`/api/dynamic-api/${encodeURIComponent(backendId)}`, {
         method: "POST",
@@ -119,7 +123,7 @@ export function UpdateRecordDialog({
           requestName: "update",
           userId: "demo-user",
           id: rowId,
-          update: `UPDATE(${entries.join(",")})`,
+          ...fields,
         }),
       })
       const body = await res.json()

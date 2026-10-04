@@ -52,14 +52,18 @@ export function CreateRecordDialog({ backendId, onCreated }: { backendId: string
     setSubmitting(true)
     setError(null)
     try {
-      const entries = metadata.columns.map((column) => `${column.column}:${values[column.column] ?? ""}`)
+      // Direct values, not a "CREATE(field:value,...)" DSL string - each
+      // field is its own top-level property, matching permission-
+      // guard.ts's applyInputTypeGuard ("TEXT"+"client" reads a field's
+      // value straight off the body under its own declared key).
+      const fields = Object.fromEntries(metadata.columns.map((column) => [column.column, values[column.column] ?? ""]))
       const res = await fetch(`/api/dynamic-api/${encodeURIComponent(backendId)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           requestName: "create",
           userId: "demo-user",
-          create: `CREATE(${entries.join(",")})`,
+          ...fields,
         }),
       })
       const body = await res.json()

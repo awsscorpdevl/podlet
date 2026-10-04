@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server"
 import { ChunkV2, CompilerV2 } from "@/lib/compiler/compiler"
 import { getChunkAliasSchema } from "@/lib/compiler/table-metadata"
-import { applyPermissionGuard, getPermissionSummary, type GuardRawParams } from "@/lib/compiler/permission-guard"
+import { applyInputTypeGuard, getPermissionSummary, type FieldDefinition } from "@/lib/compiler/permission-guard"
 import { getPool } from "@/lib/db/pool"
+import { STATIC_CHUNKS } from "./static-chunk"
 
 // One generic dynamic route, no business logic:
 //   backendId -> find resource -> pick the named query for this
@@ -25,6 +26,10 @@ import { getPool } from "@/lib/db/pool"
 
 export interface ResourceQuery {
   requestName: string
+  // Only ever filled in for "get" right now - see FieldDefinition's own
+  // comment. Absent (not an empty object) on every other requestName
+  // means "not designed yet," not "takes nothing."
+  inputType?: Record<string, FieldDefinition>
   pipeline: string[]
 }
 
@@ -76,7 +81,17 @@ export interface ResourceDefinition {
 // just against a fetched list instead of a hardcoded one.
 const ORCHESTRATION_BACKEND_URL = process.env.ORCHESTRATION_BACKEND_URL ?? "http://localhost:8001"
 
+// TEMPORARY: while iterating on a pipeline/request-shape change, a
+// chunk in STATIC_CHUNKS (see ./static-chunk.ts) is served from this
+// in-repo copy instead of a live orchestration-backend fetch - no DB
+// write, no regenerate-fundamental-chunks run, just edit the file and
+// reload. Once the change is settled, port it into orchestration-
+// backend's own template (backend-chunk-sync.service.ts/seed-backend-
+// chunks.ts) and remove the entry here.
 async function fetchResource(backendId: string): Promise<ResourceDefinition | undefined> {
+  if (backendId in STATIC_CHUNKS) {
+    return STATIC_CHUNKS[backendId]
+  }
   const res = await fetch(`${ORCHESTRATION_BACKEND_URL}/backend-chunks`, { cache: "no-store" })
   if (!res.ok) {
     throw new Error(`orchestration-backend: failed to fetch backend chunks (${res.status})`)
@@ -126,7 +141,7 @@ export async function runChunk(chunk: ChunkV2, systemContext: Record<string, unk
 // unwritable once a create/update request comes back rejected. "userId"
 // travels as a query param here (a GET has no JSON body to carry it in,
 // unlike every POST requestName) - same "x-user-id" header fallback as
-// applyPermissionGuard.
+// applyInputTypeGuard.
 export async function GET(request: NextRequest, { params }: { params: Promise<{ backendId: string }> }) {
   const { backendId } = await params
 
@@ -150,14 +165,10 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
 // The rest (read/create/update/delete/distinct-values) all go through
 // this one POST, a JSON body carrying a "requestName" that picks which
 // of the resource's own named queries to run (same names as "queries"
-// below) instead of the HTTP method or a separate route picking it. For
-// "get" and "distinct-values", every guard-relevant value (userId/sort/
-// limit/page/filter/field) comes off that same body - see
-// GuardRawParams in permission-guard.ts, which is deliberately
-// request-transport-agnostic so both requestNames can share it without
-// any special-casing. Every other requestName gets the same "*" stub
-// systemContext it always did - real guard coverage for delete is
-// separate, later work.
+// below) instead of the HTTP method or a separate route picking it.
+// Every guard-relevant value comes straight off that same body, read
+// by applyInputTypeGuard according to this query's own declared
+// "inputType" - see permission-guard.ts.
 export async function POST(request: NextRequest, { params }: { params: Promise<{ backendId: string }> }) {
   const { backendId } = await params
 
@@ -184,7 +195,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   }
 
   // "update" needs "id" in the body - which row is being written to is
-  // never part of the "update" DSL string itself (that's only the
+  // never one of "update"'s own writable fields (that's only the
   // partial set of field:value pairs actually changing), same reasoning
   // as "distinct-values"'s "field" above.
   if (requestName === "update" && typeof (body as Record<string, unknown>).id !== "string") {
@@ -193,28 +204,25 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
   try {
     const chunk = toChunk(resource, requestName)
+    const query = resource.queries.find((q) => q.requestName === requestName)
 
-    // "get"/"distinct-values"/"create"/"update"/"delete" all read every
-    // guard-relevant value straight off the same JSON body through the
-    // one applyPermissionGuard - see GuardRawParams, which doesn't care
-    // which requestName sent them (a "create"/"update"/"delete" body
-    // just sends that instead of sort/filter/etc., and the guard
-    // branches on that itself). Every other requestName still gets the
-    // same "*" stub systemContext it always did.
-    let systemContext: Record<string, unknown>
-    switch (requestName) {
-      case "get":
-      case "distinct-values":
-      case "create":
-      case "update":
-      case "delete":
-        systemContext = { ...applyPermissionGuard(backendId, body as GuardRawParams, request.headers.get("x-user-id")) }
-        break
-      default:
-        systemContext = { permittedFields: "*", roleCondition: "AC.id = AC.id", ...body }
-    }
+    // Every requestName goes through applyInputTypeGuard now, driven
+    // entirely by this query's own declared "inputType" - no DSL
+    // strings, no requestName-shaped guard logic left here. A query
+    // with no inputType (every chunk besides "students" so far - see
+    // static-chunk.ts) gets back an empty systemContext, so its own
+    // pipeline's required variables fail loudly at compile time instead
+    // of silently running with the wrong data.
+    const systemContext = applyInputTypeGuard(
+      backendId,
+      requestName,
+      query?.inputType,
+      body as Record<string, unknown>,
+      request.headers.get("x-user-id")
+    )
 
     const schema = await getChunkAliasSchema(chunk)
+    console.log(systemContext)
     const results = await runChunk(chunk, systemContext, schema)
     return NextResponse.json(results)
   } catch (error) {

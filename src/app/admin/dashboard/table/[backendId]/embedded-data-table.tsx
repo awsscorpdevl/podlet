@@ -1,9 +1,10 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { Search as SearchIcon } from "lucide-react"
+import { Search as SearchIcon, X } from "lucide-react"
 import { fetchChunkMetadata } from "./chunk-metadata"
+import { buildClientConditions } from "./client-conditions"
 import { EmbeddedColumnHeader } from "./embedded-column-header"
 import { CreateRecordDialog } from "./create-record-dialog"
 import { UpdateRecordDialog } from "./update-record-dialog"
@@ -21,23 +22,37 @@ interface RowsQueryOptions {
   filters: Record<string, string[]>
   limit: number
   page: number
+  // The columns currently known (from the last successful fetch) -
+  // search has no permission data of its own to scope "every readable
+  // field" against, so it reuses whatever columns actually came back,
+  // which are already exactly the readable ones (SELECT only returns
+  // permittedFields). Empty on the very first fetch - search is simply
+  // skipped until at least one row (and its columns) is known.
+  columns: string[]
 }
 
+// Direct values, not DSL strings - "sort"/"filters" are already
+// structured local state, so this just stops serializing them into
+// "SORT(...)"/"FILTER(...)" text before sending.
+//
+// "page" is the request body's own literal OFFSET now, not a 1-based
+// page number the backend multiplies by limit itself (permission-
+// guard.ts's "page" is just a plain "INTEGER"+"client" passthrough - no
+// special page-to-offset math happens there anymore) - "opts.page" here
+// is still this component's own 1-based page state, so it's converted
+// right before sending.
 async function fetchRows(backendId: string, opts: RowsQueryOptions): Promise<RowsPage> {
-  const filterEntries = Object.entries(opts.filters).filter(([, values]) => values.length > 0)
+  const clientConditions = buildClientConditions(opts.filters, opts.search, opts.columns)
   const res = await fetch(`/api/dynamic-api/${encodeURIComponent(backendId)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       requestName: "get",
       userId: "demo-user",
-      ...(opts.search ? { search: `SEARCH(${opts.search}:[*])` } : {}),
-      ...(opts.sort ? { sort: `SORT(${opts.sort.field}:${opts.sort.direction})` } : {}),
-      ...(filterEntries.length > 0
-        ? { filter: `FILTER(${filterEntries.map(([field, values]) => `${field}:[${values.join(",")}]`).join(",")})` }
-        : {}),
-      limit: `LIMIT(${opts.limit})`,
-      page: `PAGE(${opts.page})`,
+      ...(clientConditions ? { clientConditions } : {}),
+      ...(opts.sort ? { sortBy: [{ field: opts.sort.field, direction: opts.sort.direction }] } : {}),
+      limit: opts.limit,
+      page: (opts.page - 1) * opts.limit,
     }),
   })
   const body = await res.json()
@@ -92,6 +107,15 @@ export function EmbeddedDataTable({
   const [limit, setLimit] = useState(10)
   const [page, setPage] = useState(1)
   const [checkedValues, setCheckedValues] = useState<Set<string>>(() => new Set(selection?.initialSelectedValues ?? []))
+  // Last known non-empty column list - fetchRows needs this to scope a
+  // search across every readable field (see buildClientConditions's own
+  // comment), but the columns a fetch will return aren't known until
+  // AFTER it resolves, so this lags by one successful fetch rather than
+  // being available on the very first one. A ref (not state), kept in
+  // sync by the effect below - it's only ever read inside a queryFn
+  // closure, never rendered directly, so updating it doesn't need to
+  // trigger a re-render the way setState would.
+  const knownColumnsRef = useRef<string[]>([])
 
   const { data: metadata } = useQuery({
     queryKey: ["chunk-meta", backendId],
@@ -104,11 +128,18 @@ export function EmbeddedDataTable({
     error,
   } = useQuery({
     queryKey: ["embedded-table-rows", backendId, search, sort, filters, limit, page],
-    queryFn: () => fetchRows(backendId, { search, sort, filters, limit, page }),
+    queryFn: () => fetchRows(backendId, { search, sort, filters, limit, page, columns: knownColumnsRef.current }),
   })
 
   const rows = data?.rows ?? []
-  const columns = rows.length > 0 ? Object.keys(rows[0]) : []
+  const columns = useMemo(() => (data && data.rows.length > 0 ? Object.keys(data.rows[0]) : []), [data])
+
+  useEffect(() => {
+    if (columns.length > 0) {
+      knownColumnsRef.current = columns
+    }
+  }, [columns])
+
   const totalCount = data?.total ?? 0
   const totalPages = Math.max(1, Math.ceil(totalCount / limit))
   const referenceKey = metadata && referenceField ? `${metadata.alias}.${referenceField}` : ""
@@ -143,13 +174,29 @@ export function EmbeddedDataTable({
           }}
           className="flex items-center gap-1.5"
         >
-          <input
-            type="text"
-            value={searchInput}
-            onChange={(event) => setSearchInput(event.target.value)}
-            placeholder="Search all fields…"
-            className="w-56 rounded-lg border border-admin-border bg-admin-surface px-2.5 py-1 text-sm text-admin-text placeholder:text-admin-muted focus:outline-none focus:ring-2 focus:ring-admin-primary"
-          />
+          <div className="relative">
+            <input
+              type="text"
+              value={searchInput}
+              onChange={(event) => setSearchInput(event.target.value)}
+              placeholder="Search all fields…"
+              className="w-56 rounded-lg border border-admin-border bg-admin-surface py-1 pr-7 pl-2.5 text-sm text-admin-text placeholder:text-admin-muted focus:outline-none focus:ring-2 focus:ring-admin-primary"
+            />
+            {searchInput && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchInput("")
+                  setSearch("")
+                  setPage(1)
+                }}
+                aria-label="Clear search"
+                className="absolute inset-y-0 right-1.5 flex items-center text-admin-muted hover:text-admin-text"
+              >
+                <X aria-hidden className="size-3.5" />
+              </button>
+            )}
+          </div>
           <button
             type="submit"
             className="inline-flex items-center gap-1 rounded-lg border border-admin-border px-2.5 py-1 text-sm text-admin-text hover:bg-admin-surface-soft"

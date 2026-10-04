@@ -28,7 +28,7 @@ export const permissionDb: { records: PermissionRecord[] } = {
     // below.
     {
       chunkId: "students",
-      userId: "demo-user",
+      userId: "f3c73016-ed30-4f6d-926a-a853b73df2da",
       canCreate: true,
       canDelete: true,
       fields: [
@@ -40,7 +40,7 @@ export const permissionDb: { records: PermissionRecord[] } = {
     },
     {
       chunkId: "academic-class",
-      userId: "demo-user",
+      userId: "f3c73016-ed30-4f6d-926a-a853b73df2da",
       canCreate: true,
       canDelete: true,
       fields: [
@@ -58,7 +58,7 @@ export const permissionDb: { records: PermissionRecord[] } = {
     // permission set for this table should almost certainly exclude it.
     {
       chunkId: "user",
-      userId: "demo-user",
+      userId: "f3c73016-ed30-4f6d-926a-a853b73df2da",
       canCreate: true,
       canDelete: true,
       fields: [
@@ -87,7 +87,7 @@ export const permissionDb: { records: PermissionRecord[] } = {
     },
     {
       chunkId: "user-otp",
-      userId: "demo-user",
+      userId: "f3c73016-ed30-4f6d-926a-a853b73df2da",
       canCreate: true,
       canDelete: true,
       fields: [
@@ -104,7 +104,7 @@ export const permissionDb: { records: PermissionRecord[] } = {
     },
     {
       chunkId: "user-reset-token",
-      userId: "demo-user",
+      userId: "f3c73016-ed30-4f6d-926a-a853b73df2da",
       canCreate: true,
       canDelete: true,
       fields: [
@@ -119,7 +119,7 @@ export const permissionDb: { records: PermissionRecord[] } = {
     },
     {
       chunkId: "roles",
-      userId: "demo-user",
+      userId: "f3c73016-ed30-4f6d-926a-a853b73df2da",
       canCreate: true,
       canDelete: true,
       fields: [
@@ -131,7 +131,7 @@ export const permissionDb: { records: PermissionRecord[] } = {
     },
     {
       chunkId: "role-assignment",
-      userId: "demo-user",
+      userId: "f3c73016-ed30-4f6d-926a-a853b73df2da",
       canCreate: true,
       canDelete: true,
       fields: [
@@ -145,7 +145,7 @@ export const permissionDb: { records: PermissionRecord[] } = {
     },
     {
       chunkId: "table-access",
-      userId: "demo-user",
+      userId: "f3c73016-ed30-4f6d-926a-a853b73df2da",
       canCreate: true,
       canDelete: true,
       fields: [
@@ -159,7 +159,7 @@ export const permissionDb: { records: PermissionRecord[] } = {
     },
     {
       chunkId: "field-access",
-      userId: "demo-user",
+      userId: "f3c73016-ed30-4f6d-926a-a853b73df2da",
       canCreate: true,
       canDelete: true,
       fields: [
@@ -174,7 +174,7 @@ export const permissionDb: { records: PermissionRecord[] } = {
     },
     {
       chunkId: "permission-condition",
-      userId: "demo-user",
+      userId: "f3c73016-ed30-4f6d-926a-a853b73df2da",
       canCreate: true,
       canDelete: true,
       fields: [
@@ -191,7 +191,7 @@ export const permissionDb: { records: PermissionRecord[] } = {
     // "students" - see its backendChunkReference).
     {
       chunkId: "fee-details",
-      userId: "demo-user",
+      userId: "f3c73016-ed30-4f6d-926a-a853b73df2da",
       canCreate: true,
       canDelete: true,
       fields: [

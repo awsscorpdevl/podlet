@@ -5,18 +5,6 @@ export interface SortField {
   direction: string
 }
 
-// Extracts userId, looks up that user's permission record for the
-// chunk being requested, and turns it into systemContext values the
-// compiler already understands.
-//
-// STUB: there's no real auth wired up in this route yet, so userId
-// comes from a header or the raw params instead of a session - same
-// caveat as every other "{{name}}" value this route file already
-// flags.
-function extractUserId(headerUserId: string | null, rawUserId: string | undefined): string | undefined {
-  return headerUserId ?? rawUserId ?? undefined
-}
-
 function findPermission(chunkId: string, userId: string): PermissionRecord | undefined {
   return permissionDb.records.find((record) => record.chunkId === chunkId && record.userId === userId)
 }
@@ -127,13 +115,8 @@ export function applyInputTypeGuard(
   requestName: string,
   inputType: Record<string, FieldDefinition> | undefined,
   raw: Record<string, unknown>,
-  headerUserId: string | null = null
+  userId: string
 ): Record<string, unknown> {
-  const userId = extractUserId(headerUserId, raw.userId as string | undefined)
-  if (!userId) {
-    throw new Error(`permission guard: no userId provided (send "x-user-id" header or a "userId")`)
-  }
-
   const record = findPermission(chunkId, userId)
   if (!record) {
     throw new Error(`permission guard: no permission record for user "${userId}" on chunk "${chunkId}"`)
@@ -361,14 +344,11 @@ export interface PermissionSummary {
   fields: FieldPermissionSummary[]
 }
 
-// Same userId resolution (header or raw param) and same "fail closed"
-// rule as applyInputTypeGuard - a metadata request for a chunk you
-// have no permission record for shouldn't quietly describe one either.
-export function getPermissionSummary(chunkId: string, rawUserId: string | undefined, headerUserId: string | null = null): PermissionSummary {
-  const userId = extractUserId(headerUserId, rawUserId)
-  if (!userId) {
-    throw new Error(`permission guard: no userId provided (send "x-user-id" header or a "userId")`)
-  }
+// Same "fail closed" rule as applyInputTypeGuard - a metadata request
+// for a chunk you have no permission record for shouldn't quietly
+// describe one either. "userId" is the caller's own validated session
+// identity (route.ts), never client-supplied.
+export function getPermissionSummary(chunkId: string, userId: string): PermissionSummary {
   const record = findPermission(chunkId, userId)
   if (!record) {
     throw new Error(`permission guard: no permission record for user "${userId}" on chunk "${chunkId}"`)

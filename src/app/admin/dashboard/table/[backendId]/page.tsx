@@ -123,6 +123,15 @@ export default async function BackendTablePage({
   const protocol = headersList.get("x-forwarded-proto") ?? "http"
   const origin = `${protocol}://${host}`
 
+  // These two fetches below go right back to this same Next.js server,
+  // but a server-side fetch() is a brand-new outgoing request - it does
+  // NOT inherit the browser's own incoming cookies the way a client
+  // component's fetch would, so the session cookie has to be forwarded
+  // by hand or /api/dynamic-api's own requireUserId() sees no session
+  // at all (401, even though this very page already confirmed one
+  // above).
+  const forwardedCookie = headersList.get("cookie") ?? ""
+
   const currentLimit = parseNumberParam(limit, "LIMIT") ?? 10
   const currentPage = parseNumberParam(page, "PAGE") ?? 1
 
@@ -130,7 +139,10 @@ export default async function BackendTablePage({
   // field" against (see client-conditions.ts's own comment) - this
   // fetch is what supplies that, the chunk's own declared columns under
   // its alias, same "alias.column" shape the row data itself uses.
-  const metaRes = await fetch(`${origin}/api/dynamic-api/${encodeURIComponent(backendId)}?userId=demo-user`, { cache: "no-store" })
+  const metaRes = await fetch(`${origin}/api/dynamic-api/${encodeURIComponent(backendId)}`, {
+    cache: "no-store",
+    headers: { Cookie: forwardedCookie },
+  })
   const metaBody = await metaRes.json()
   const metadata: ChunkMetadata | null = metaRes.ok ? (metaBody.metadata ?? null) : null
 
@@ -154,11 +166,10 @@ export default async function BackendTablePage({
   // converted right before sending.
   const res = await fetch(`${origin}/api/dynamic-api/${encodeURIComponent(backendId)}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", Cookie: forwardedCookie },
     cache: "no-store",
     body: JSON.stringify({
       requestName: "get",
-      userId: "demo-user",
       ...(sortBy.length > 0 ? { sortBy } : {}),
       ...(clientConditions ? { clientConditions } : {}),
       limit: currentLimit,

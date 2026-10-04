@@ -1,8 +1,10 @@
+import { cookies } from "next/headers"
 import { NextRequest, NextResponse } from "next/server"
 import { ChunkV2, CompilerV2 } from "@/lib/compiler/compiler"
 import { getChunkAliasSchema } from "@/lib/compiler/table-metadata"
 import { applyInputTypeGuard, getPermissionSummary, type FieldDefinition } from "@/lib/compiler/permission-guard"
 import { getPool } from "@/lib/db/pool"
+import { SESSION_COOKIE_NAME, SessionStoreUnavailableError, getSession } from "@/lib/auth/session"
 import { STATIC_CHUNKS } from "./static-chunk"
 
 // One generic dynamic route, no business logic:
@@ -113,6 +115,28 @@ export function toChunk(resource: ResourceDefinition, requestName: string): Chun
 
 const compiler = new CompilerV2()
 
+// The one place in this route that resolves WHO is calling - every
+// permission-relevant value this route used to trust off the request
+// itself (an "x-user-id" header, a "userId" body/query field) was
+// client-supplied and therefore spoofable; this is the real session
+// cookie, same lookup every protected page already does. Returns the
+// session's own "userId" (the real DB user id - see auth-service.ts's
+// own "createSession({ userId: user.id, ... })"), not anything the
+// caller sent - applyInputTypeGuard/getPermissionSummary act as
+// exactly this user, never whoever a request body claims to be.
+async function requireUserId(): Promise<string | null> {
+  const cookieStore = await cookies()
+  const sessionId = cookieStore.get(SESSION_COOKIE_NAME)?.value
+  if (!sessionId) {
+    return null
+  }
+  const session = await getSession(sessionId).catch((error) => {
+    if (error instanceof SessionStoreUnavailableError) return null
+    throw error
+  })
+  return session?.userId ?? null
+}
+
 // Compiles the chunk and runs every resulting query in order, wrapping
 // each one's rows into the response array - shared by both GET and
 // POST below, since neither differs in this part.
@@ -139,10 +163,10 @@ export async function runChunk(chunk: ChunkV2, systemContext: Record<string, unk
 // so a frontend building a create/update form knows which fields to
 // even offer up front, rather than only discovering a field is
 // unwritable once a create/update request comes back rejected. "userId"
-// travels as a query param here (a GET has no JSON body to carry it in,
-// unlike every POST requestName) - same "x-user-id" header fallback as
-// applyInputTypeGuard.
-export async function GET(request: NextRequest, { params }: { params: Promise<{ backendId: string }> }) {
+// comes from the caller's own session now (requireUserId), not a query
+// param - unauthenticated requests never reach getPermissionSummary at
+// all.
+export async function GET(_request: NextRequest, { params }: { params: Promise<{ backendId: string }> }) {
   const { backendId } = await params
 
   const resource = await fetchResource(backendId)
@@ -150,12 +174,14 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     return NextResponse.json({ error: `No backend found for id "${backendId}"` }, { status: 404 })
   }
 
+  const userId = await requireUserId()
+  console.log("GET /api/dynamic-api/:backendId userId", userId)
+  if (!userId) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  }
+
   try {
-    const permissions = getPermissionSummary(
-      backendId,
-      request.nextUrl.searchParams.get("userId") ?? undefined,
-      request.headers.get("x-user-id")
-    )
+    const permissions = getPermissionSummary(backendId, userId)
     return NextResponse.json({ id: resource.id, metadata: resource.metadata ?? null, permissions })
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "Request failed" }, { status: 400 })
@@ -168,13 +194,21 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
 // below) instead of the HTTP method or a separate route picking it.
 // Every guard-relevant value comes straight off that same body, read
 // by applyInputTypeGuard according to this query's own declared
-// "inputType" - see permission-guard.ts.
+// "inputType" - see permission-guard.ts. "userId" is the one exception
+// - it comes from the caller's own session (requireUserId), never the
+// body, so a request can't act as anyone but whoever is actually
+// signed in.
 export async function POST(request: NextRequest, { params }: { params: Promise<{ backendId: string }> }) {
   const { backendId } = await params
 
   const resource = await fetchResource(backendId)
   if (!resource) {
     return NextResponse.json({ error: `No backend found for id "${backendId}"` }, { status: 404 })
+  }
+
+  const userId = await requireUserId()
+  if (!userId) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
   }
 
   const body = await request.json().catch(() => null)
@@ -213,13 +247,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     // static-chunk.ts) gets back an empty systemContext, so its own
     // pipeline's required variables fail loudly at compile time instead
     // of silently running with the wrong data.
-    const systemContext = applyInputTypeGuard(
-      backendId,
-      requestName,
-      query?.inputType,
-      body as Record<string, unknown>,
-      request.headers.get("x-user-id")
-    )
+    const systemContext = applyInputTypeGuard(backendId, requestName, query?.inputType, body as Record<string, unknown>, userId)
 
     const schema = await getChunkAliasSchema(chunk)
     console.log(systemContext)

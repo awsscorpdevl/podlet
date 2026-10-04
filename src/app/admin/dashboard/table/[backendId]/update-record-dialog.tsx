@@ -13,6 +13,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
+import { Switch } from "@/components/ui/switch"
 import { fetchChunkMetadata, type ChunkColumnMetadata } from "./chunk-metadata"
 import { ForeignKeyPickerDialog } from "./foreign-key-picker-dialog"
 
@@ -180,6 +181,14 @@ export function UpdateRecordDialog({
                       >
                         {values[column.column] || `Select from ${column.backendChunkReference}…`}
                       </button>
+                    ) : column.dataType === "boolean" ? (
+                      <Switch
+                        disabled={!editable}
+                        checked={values[column.column] === "true"}
+                        onCheckedChange={(checked) =>
+                          setValues((v) => ({ ...v, [column.column]: checked ? "true" : "false" }))
+                        }
+                      />
                     ) : (
                       <input
                         type="text"

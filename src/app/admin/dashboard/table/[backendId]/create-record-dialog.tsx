@@ -13,6 +13,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
+import { Switch } from "@/components/ui/switch"
 import { fetchChunkMetadata } from "./chunk-metadata"
 import { ForeignKeyPickerDialog } from "./foreign-key-picker-dialog"
 
@@ -55,8 +56,17 @@ export function CreateRecordDialog({ backendId, onCreated }: { backendId: string
       // Direct values, not a "CREATE(field:value,...)" DSL string - each
       // field is its own top-level property, matching permission-
       // guard.ts's applyInputTypeGuard ("TEXT"+"client" reads a field's
-      // value straight off the body under its own declared key).
-      const fields = Object.fromEntries(metadata.columns.map((column) => [column.column, values[column.column] ?? ""]))
+      // value straight off the body under its own declared key). A
+      // boolean column left untouched has no entry in "values" at all -
+      // its Switch default-renders unchecked, so the fallback here has
+      // to agree ("false", not "") or an unchanged toggle would silently
+      // send an empty string instead of a real boolean value.
+      const fields = Object.fromEntries(
+        metadata.columns.map((column) => [
+          column.column,
+          values[column.column] ?? (column.dataType === "boolean" ? "false" : ""),
+        ])
+      )
       const res = await fetch(`/api/dynamic-api/${encodeURIComponent(backendId)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -139,6 +149,13 @@ export function CreateRecordDialog({ backendId, onCreated }: { backendId: string
                         Generate
                       </button>
                     </div>
+                  ) : column.dataType === "boolean" ? (
+                    <Switch
+                      checked={values[column.column] === "true"}
+                      onCheckedChange={(checked) =>
+                        setValues((v) => ({ ...v, [column.column]: checked ? "true" : "false" }))
+                      }
+                    />
                   ) : (
                     <input
                       type="text"

@@ -53,7 +53,7 @@ export function PublicNavbar() {
         {/* Desktop CTA */}
         <div className="hidden items-center gap-3 md:flex">
           <Link
-            href="/admin/auth/signin"
+            href="/admin/auth/access-control/signin"
             className={cn(
               buttonVariants({ size: "sm" }),
               "bg-public-primary text-public-text shadow-lg shadow-black/10 hover:bg-public-primary-strong font-semibold"
@@ -94,7 +94,7 @@ export function PublicNavbar() {
             ))}
           </div>
           <Link
-            href="/admin/auth/signin"
+            href="/admin/auth/access-control/signin"
             onClick={() => setMobileOpen(false)}
             className={cn(
               buttonVariants(),

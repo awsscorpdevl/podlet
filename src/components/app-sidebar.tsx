@@ -58,16 +58,17 @@ export function AppSidebar({
                 <span>Dashboard</span>
               </SidebarMenuButton>
             </SidebarMenuItem>
-            <SidebarMenuItem>
-              <SidebarMenuButton tooltip="Team" render={<Link href="/admin/dashboard/team" />}>
-                <UsersIcon />
-                <span>Team</span>
-              </SidebarMenuButton>
-            </SidebarMenuItem>
           </SidebarMenu>
         </SidebarGroup>
         <NavMain
           items={[
+            {
+              title: "Team",
+              url: "#",
+              icon: <UsersIcon />,
+              isActive: true,
+              items: [{ title: "Users", url: "/admin/auth/access-management/user" }],
+            },
             {
               title: "Tables",
               url: "#",

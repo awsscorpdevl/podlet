@@ -115,7 +115,7 @@ export default async function BackendTablePage({
     : null
 
   if (!session) {
-    redirect("/admin/auth/signin")
+    redirect("/admin/auth/access-control/signin")
   }
 
   const headersList = await headers()

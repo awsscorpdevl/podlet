@@ -20,19 +20,19 @@ export function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl
 
   if (pathname === "/admin" || pathname === "/admin/") {
-    return NextResponse.redirect(new URL(hasSession ? "/admin/dashboard" : "/admin/auth/signin", request.url))
+    return NextResponse.redirect(new URL(hasSession ? "/admin/dashboard" : "/admin/auth/access-control/signin", request.url))
   }
 
   if (pathname.startsWith("/admin/dashboard")) {
     if (hasSession) {
       return NextResponse.next()
     }
-    const signinUrl = new URL("/admin/auth/signin", request.url)
+    const signinUrl = new URL("/admin/auth/access-control/signin", request.url)
     signinUrl.searchParams.set("rd", pathname + search)
     return NextResponse.redirect(signinUrl)
   }
 
-  if (pathname === "/admin/auth/signin" && hasSession) {
+  if (pathname === "/admin/auth/access-control/signin" && hasSession) {
     return NextResponse.redirect(new URL("/admin/dashboard", request.url))
   }
 
@@ -40,5 +40,5 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/admin", "/admin/dashboard/:path*", "/admin/auth/signin"],
+  matcher: ["/admin", "/admin/dashboard/:path*", "/admin/auth/access-control/signin"],
 }

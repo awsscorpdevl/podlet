@@ -6,7 +6,7 @@ const quickLinks = [
   { label: "About Us", href: "/public/about" },
   { label: "Admissions", href: "/public/admissions" },
   { label: "Contact Us", href: "/public/contact" },
-  { label: "Admin Portal", href: "/admin/auth/signin" },
+  { label: "Admin Portal", href: "/admin/auth/access-control/signin" },
 ]
 
 const academics = [

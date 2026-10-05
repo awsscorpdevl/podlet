@@ -27,8 +27,8 @@ export function NavUser({ email }: { email: string }) {
   async function handleSignOut() {
     setSigningOut(true)
     try {
-      await fetch("/api/auth/signout", { method: "POST" })
-      router.push("/admin/auth/signin")
+      await fetch("/api/auth/access-management/signout", { method: "POST" })
+      router.push("/admin/auth/access-control/signin")
       router.refresh()
     } finally {
       setSigningOut(false)

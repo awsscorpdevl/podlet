@@ -1,0 +1,158 @@
+"use client"
+
+import { useState } from "react"
+import { useQuery } from "@tanstack/react-query"
+import { useRouter } from "next/navigation"
+import { fetchChunkMetadata } from "./chunk-metadata"
+import { useDeleteSelection } from "./use-delete-selection"
+import { UniqueFieldDropdown } from "./unique-field-dropdown"
+import { SearchBox } from "./search-box"
+import { CreateRecordDialog } from "./create-record-dialog"
+import { UpdateRecordDialog } from "./update-record-dialog"
+import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+
+// The main table page's own client island - everything here used to be
+// plain server-rendered markup (page.tsx fetches rows/columns straight
+// from the URL's own sort/filter/search/page, still true), but bulk
+// delete needs a checkbox per row and one shared "what's checked" state
+// across the whole table PLUS the button beside "Create" - state a
+// Server Component can't hold, so both live here together. Unlike
+// EmbeddedDataTable (checkboxes only appear once its own "Delete" is
+// clicked, since that same column doubles as the FK picker's value-pick
+// UI), the checkbox column here is always visible - "Delete" just stays
+// disabled until something's checked, then opens a confirm dialog
+// instead of becoming its own "Confirm Delete" state in place.
+export function MainTable({
+  backendId,
+  columns,
+  rows,
+}: {
+  backendId: string
+  columns: string[]
+  rows: Record<string, unknown>[]
+}) {
+  const router = useRouter()
+  const [confirmOpen, setConfirmOpen] = useState(false)
+
+  const { data: metadata } = useQuery({
+    queryKey: ["chunk-meta", backendId],
+    queryFn: () => fetchChunkMetadata(backendId),
+  })
+
+  const { checkedValues, deleting, deleteError, canDelete, rowIdentityKey, toggleRow, confirmDelete } = useDeleteSelection(
+    backendId,
+    metadata,
+    () => router.refresh()
+  )
+
+  async function handleConfirm() {
+    const ok = await confirmDelete()
+    if (ok) {
+      setConfirmOpen(false)
+    }
+  }
+
+  return (
+    <>
+      <div className="mb-4 flex items-center justify-between gap-2">
+        <SearchBox />
+        <div className="flex items-center gap-2">
+          {canDelete && (
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              disabled={checkedValues.size === 0}
+              onClick={() => setConfirmOpen(true)}
+            >
+              {`Delete${checkedValues.size > 0 ? ` (${checkedValues.size})` : ""}`}
+            </Button>
+          )}
+          <CreateRecordDialog backendId={backendId} />
+        </div>
+      </div>
+
+      <div className="overflow-x-auto rounded-xl border border-admin-border bg-admin-surface">
+        <table className="w-full text-left text-sm">
+          <thead className="bg-admin-surface-soft text-admin-muted">
+            <tr>
+              {canDelete && <th className="w-8 px-4 py-3" />}
+              {columns.map((column) => (
+                <th key={column} className="whitespace-nowrap px-4 py-3 font-medium">
+                  <UniqueFieldDropdown backendId={backendId} field={column} />
+                </th>
+              ))}
+              {columns.length > 0 && <th className="w-px px-4 py-3" />}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row, index) => {
+              const rowValue = rowIdentityKey ? String(row[rowIdentityKey] ?? "") : ""
+              const checked = checkedValues.has(rowValue)
+              return (
+                <tr key={index} className="border-t border-admin-border">
+                  {canDelete && (
+                    <td className="px-4 py-3">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={!rowValue}
+                        onChange={() => toggleRow(rowValue)}
+                        className="size-4 accent-admin-primary"
+                      />
+                    </td>
+                  )}
+                  {columns.map((column) => (
+                    <td key={column} className="whitespace-nowrap px-4 py-3 text-admin-text">
+                      {String(row[column] ?? "")}
+                    </td>
+                  ))}
+                  {columns.length > 0 && (
+                    <td className="whitespace-nowrap px-4 py-3">
+                      <UpdateRecordDialog backendId={backendId} row={row} />
+                    </td>
+                  )}
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+        {rows.length === 0 && <p className="px-4 py-6 text-center text-admin-muted">No rows.</p>}
+      </div>
+
+      <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Delete {checkedValues.size} row{checkedValues.size === 1 ? "" : "s"}?</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-admin-muted">This can&apos;t be undone.</p>
+          {checkedValues.size > 0 && (
+            <div className="max-h-40 space-y-1 overflow-y-auto rounded border border-admin-border bg-admin-surface px-2.5 py-1.5">
+              {Array.from(checkedValues).map((id) => (
+                <div key={id} className="truncate font-mono text-xs text-admin-muted">
+                  {id}
+                </div>
+              ))}
+            </div>
+          )}
+          {deleteError && <p className="text-sm text-destructive">{deleteError}</p>}
+          <DialogFooter>
+            <Button variant="outline" type="button" disabled={deleting} onClick={() => setConfirmOpen(false)}>
+              Cancel
+            </Button>
+            <Button variant="destructive" type="button" disabled={deleting} onClick={handleConfirm}>
+              {deleting ? "Deleting…" : "Delete"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  )
+}

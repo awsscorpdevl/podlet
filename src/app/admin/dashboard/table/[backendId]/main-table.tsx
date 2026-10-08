@@ -3,7 +3,8 @@
 import { useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { useRouter } from "next/navigation"
-import { fetchChunkMetadata } from "./chunk-metadata"
+import { buildFieldDataTypes, fetchChunkMetadata } from "./chunk-metadata"
+import { formatCellValue } from "@/lib/format-cell-value"
 import { useDeleteSelection } from "./use-delete-selection"
 import { UniqueFieldDropdown } from "./unique-field-dropdown"
 import { SearchBox } from "./search-box"
@@ -45,6 +46,7 @@ export function MainTable({
     queryKey: ["chunk-meta", backendId],
     queryFn: () => fetchChunkMetadata(backendId),
   })
+  const fieldDataTypes = buildFieldDataTypes(metadata)
 
   const { checkedValues, deleting, deleteError, canDelete, rowIdentityKey, toggleRow, confirmDelete } = useDeleteSelection(
     backendId,
@@ -111,7 +113,7 @@ export function MainTable({
                   )}
                   {columns.map((column) => (
                     <td key={column} className="whitespace-nowrap px-4 py-3 text-admin-text">
-                      {String(row[column] ?? "")}
+                      {formatCellValue(fieldDataTypes[column], row[column])}
                     </td>
                   ))}
                   {columns.length > 0 && (

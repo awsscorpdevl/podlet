@@ -3,7 +3,8 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Search as SearchIcon, X } from "lucide-react"
-import { fetchChunkMetadata } from "./chunk-metadata"
+import { buildFieldDataTypes, fetchChunkMetadata } from "./chunk-metadata"
+import { formatCellValue } from "@/lib/format-cell-value"
 import { buildClientConditions } from "./client-conditions"
 import { EmbeddedColumnHeader } from "./embedded-column-header"
 import { CreateRecordDialog } from "./create-record-dialog"
@@ -133,6 +134,7 @@ export function EmbeddedDataTable({
 
   const rows = data?.rows ?? []
   const columns = useMemo(() => (data && data.rows.length > 0 ? Object.keys(data.rows[0]) : []), [data])
+  const fieldDataTypes = buildFieldDataTypes(metadata)
 
   useEffect(() => {
     if (columns.length > 0) {
@@ -265,7 +267,7 @@ export function EmbeddedDataTable({
                       onClick={() => selection && rowValue && toggleRow(rowValue)}
                       className={`whitespace-nowrap px-3 py-2 text-admin-text ${selection ? "cursor-pointer" : ""}`}
                     >
-                      {String(row[column] ?? "")}
+                      {formatCellValue(fieldDataTypes[column], row[column])}
                     </td>
                   ))}
                   {columns.length > 0 && (

@@ -9,6 +9,11 @@ export interface ChunkColumnMetadata {
   keyType: "primary" | "foreign" | "none"
   backendChunkReference?: string
   backendChunkReferenceField?: string
+  // Server-side hint ("this column is server-managed, e.g. createdAt/
+  // updatedAt") - a create/update dialog should skip rendering an input
+  // for it entirely rather than show one that can never affect anything.
+  ignoreInCreate?: boolean
+  ignoreInUpdate?: boolean
 }
 
 // What the "demo-user" (see every other requestName in this app) can
@@ -33,6 +38,17 @@ export interface ChunkMetadata {
   alias: string
   columns: ChunkColumnMetadata[]
   permissions?: ChunkPermissions
+}
+
+// A row's own keys are "alias.column" (see EmbeddedDataTable/MainTable's
+// own "columns"), but a column's dataType only exists under its plain
+// name in metadata.columns - this builds the one lookup table that maps
+// a row key straight to its dataType, for formatCellValue.
+export function buildFieldDataTypes(metadata: ChunkMetadata | null | undefined): Record<string, string> {
+  if (!metadata) {
+    return {}
+  }
+  return Object.fromEntries(metadata.columns.map((column) => [`${metadata.alias}.${column.column}`, column.dataType]))
 }
 
 export async function fetchChunkMetadata(backendId: string): Promise<ChunkMetadata | null> {

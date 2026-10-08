@@ -1,4 +1,5 @@
 import { permissionDb, type PermissionRecord } from "@/app/api/data/permission-db"
+import type { ResourceTableMetadata } from "@/app/api/dynamic-api/[backendId]/route"
 
 export interface SortField {
   field: string
@@ -7,6 +8,57 @@ export interface SortField {
 
 function findPermission(chunkId: string, userId: string): PermissionRecord | undefined {
   return permissionDb.records.find((record) => record.chunkId === chunkId && record.userId === userId)
+}
+
+// The one precedence rule every capability check (coarse create/
+// delete, per-field read/update) now goes through:
+//   1. A chunk-level override (metadata's own canCreate/canDelete, or
+//      a column's own canRead/canUpdate) wins outright whenever it's
+//      not null - for an owner AND a normal user alike. This is the
+//      chunk's own "DNA" - an architecture-level fact no per-user data
+//      can contradict.
+//   2. Absent an override, an owner is simply permitted - immune to
+//      whatever the local PermissionRecord says, or whether one even
+//      exists.
+//   3. Absent an override and not an owner, a normal user with no
+//      PermissionRecord at all is denied outright (the chunk stays
+//      hidden) - this is the existing "fail closed" behavior, just
+//      now conditional on ownership.
+//   4. Otherwise (normal user, record exists), the record's own value
+//      decides.
+function resolveCapability(
+  override: boolean | null | undefined,
+  recordValue: boolean | undefined,
+  isOwner: boolean,
+  hasRecord: boolean
+): boolean {
+  if (override !== null && override !== undefined) {
+    return override
+  }
+  if (isOwner) {
+    return true
+  }
+  if (!hasRecord) {
+    return false
+  }
+  return recordValue ?? false
+}
+
+// Per-field version of resolveCapability - looks up both sides (the
+// chunk's own column override, the per-user record's own field entry)
+// by the SAME bare column name (e.g. "email"), not the "alias.column"
+// shape PermissionRecord.fields itself is stored under (see
+// stripFieldAlias's own comment).
+function resolveFieldCapability(
+  bareColumn: string,
+  capability: "canRead" | "canUpdate",
+  metadata: ResourceTableMetadata | undefined,
+  record: PermissionRecord | undefined,
+  isOwner: boolean
+): boolean {
+  const override = metadata?.columns.find((column) => column.column === bareColumn)?.[capability] ?? null
+  const recordEntry = record?.fields.find((field) => stripFieldAlias(field.field) === bareColumn)
+  return resolveCapability(override, recordEntry?.[capability], isOwner, Boolean(record))
 }
 
 // The complete, closed set of requestNames this guard understands -
@@ -115,10 +167,16 @@ export function applyInputTypeGuard(
   requestName: string,
   inputType: Record<string, FieldDefinition> | undefined,
   raw: Record<string, unknown>,
-  userId: string
+  userId: string,
+  isOwner: boolean,
+  metadata: ResourceTableMetadata | undefined
 ): Record<string, unknown> {
   const record = findPermission(chunkId, userId)
-  if (!record) {
+
+  // An owner is immune to there being no PermissionRecord at all - a
+  // normal user with none still gets the chunk hidden outright (fail
+  // closed), same as before this precedence rule existed.
+  if (!record && !isOwner) {
     throw new Error(`permission guard: no permission record for user "${userId}" on chunk "${chunkId}"`)
   }
 
@@ -132,21 +190,36 @@ export function applyInputTypeGuard(
     throw new Error(`permission guard: unknown requestName "${requestName}"`)
   }
 
-  const readableFields = new Set(record.fields.filter((field) => field.canRead).map((field) => field.field))
+  // "metadata.columns" (not "record.fields") is now the authoritative
+  // column list - the chunk is the source of truth for which columns
+  // even exist, with the per-user record (and any chunk-level
+  // override) only ever deciding whether each one is readable, not
+  // whether it's on the list at all. Alias-qualified ("alias.column")
+  // to match the exact shape "permittedFields"/SORTING_LIST/FIELD
+  // already need (see stripFieldAlias's own comment).
+  const readableFields = new Set(
+    (metadata?.columns ?? [])
+      .filter((column) => resolveFieldCapability(column.column, "canRead", metadata, record, isOwner))
+      .map((column) => `${metadata!.alias}.${column.column}`)
+  )
   const systemContext: Record<string, unknown> = {}
   const entries = Object.entries(inputType ?? {})
 
   switch (requestName) {
-    case "create":
-      if (!record.canCreate) {
+    case "create": {
+      const allowed = resolveCapability(metadata?.canCreate ?? null, record?.canCreate, isOwner, Boolean(record))
+      if (!allowed) {
         throw new Error(`permission guard: user "${userId}" cannot create on chunk "${chunkId}"`)
       }
       break
-    case "delete":
-      if (!record.canDelete) {
+    }
+    case "delete": {
+      const allowed = resolveCapability(metadata?.canDelete ?? null, record?.canDelete, isOwner, Boolean(record))
+      if (!allowed) {
         throw new Error(`permission guard: user "${userId}" cannot delete on chunk "${chunkId}"`)
       }
       break
+    }
     case "update":
       for (const [key, definition] of entries) {
         if (key === "id" || definition.source !== "client" || definition.type !== "TEXT") {
@@ -156,8 +229,7 @@ export function applyInputTypeGuard(
         if (typeof requested === "undefined") {
           continue
         }
-        const entry = record.fields.find((field) => stripFieldAlias(field.field) === key)
-        if (!entry || !entry.canUpdate) {
+        if (!resolveFieldCapability(key, "canUpdate", metadata, record, isOwner)) {
           throw new Error(`permission guard: user "${userId}" cannot update field "${key}" on chunk "${chunkId}"`)
         }
       }
@@ -344,22 +416,31 @@ export interface PermissionSummary {
   fields: FieldPermissionSummary[]
 }
 
-// Same "fail closed" rule as applyInputTypeGuard - a metadata request
-// for a chunk you have no permission record for shouldn't quietly
-// describe one either. "userId" is the caller's own validated session
-// identity (route.ts), never client-supplied.
-export function getPermissionSummary(chunkId: string, userId: string): PermissionSummary {
+// Same "fail closed" rule as applyInputTypeGuard (an owner immune to
+// there being no PermissionRecord at all, a normal user without one
+// still gets nothing) and the same chunk-is-authoritative column list
+// (metadata.columns, not record.fields) - a frontend building a
+// create/update form sees the full real column set either way, never
+// just whatever a possibly-incomplete record happened to list.
+// "userId"/"isOwner" are the caller's own validated session identity
+// (route.ts), never client-supplied.
+export function getPermissionSummary(
+  chunkId: string,
+  userId: string,
+  isOwner: boolean,
+  metadata: ResourceTableMetadata | undefined
+): PermissionSummary {
   const record = findPermission(chunkId, userId)
-  if (!record) {
+  if (!record && !isOwner) {
     throw new Error(`permission guard: no permission record for user "${userId}" on chunk "${chunkId}"`)
   }
   return {
-    canCreate: record.canCreate,
-    canDelete: record.canDelete,
-    // Stripped back to a bare column name (see stripFieldAlias) - a
-    // frontend matches this against metadata.columns[].column (also
-    // bare, since that's what CREATE/UPDATE's own DSL needs), not
-    // against the "alias.column" shape this is stored in.
-    fields: record.fields.map((field) => ({ field: stripFieldAlias(field.field), canRead: field.canRead, canUpdate: field.canUpdate })),
+    canCreate: resolveCapability(metadata?.canCreate ?? null, record?.canCreate, isOwner, Boolean(record)),
+    canDelete: resolveCapability(metadata?.canDelete ?? null, record?.canDelete, isOwner, Boolean(record)),
+    fields: (metadata?.columns ?? []).map((column) => ({
+      field: column.column,
+      canRead: resolveFieldCapability(column.column, "canRead", metadata, record, isOwner),
+      canUpdate: resolveFieldCapability(column.column, "canUpdate", metadata, record, isOwner),
+    })),
   }
 }

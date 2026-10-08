@@ -32,6 +32,13 @@ export interface ResourceQuery {
   // comment. Absent (not an empty object) on every other requestName
   // means "not designed yet," not "takes nothing."
   inputType?: Record<string, FieldDefinition>
+  // Still being designed (see notes.md's own "branching of chunks or
+  // add more queries to chunk under different name") - loosely typed
+  // for now rather than a locked-down union, since the valid set of
+  // values isn't settled yet. "default" and "derived" are the two
+  // values in use so far; absent entirely means not decided either way
+  // (same "absent, not empty" convention as inputType above).
+  queryType?: string
   pipeline: string[]
 }
 
@@ -53,6 +60,20 @@ export interface ResourceColumnMetadata {
   keyType: "primary" | "foreign" | "none"
   backendChunkReference?: string
   backendChunkReferenceField?: string
+  // The chunk's own authored word on this column's permission, meant
+  // to win over whatever the per-user PermissionRecord says (see
+  // permission-db.ts's own FieldPermission) when the two contradict -
+  // some things are decided at the architecture level (this column is
+  // always/never readable, full stop) and can't be expressed as a per-
+  // user grant/deny. Only the properties actually set here override;
+  // an unset one still falls through to the normal per-user lookup.
+  // Declared once on the column (not per-query/per-requestName) since
+  // it's a fact about the column itself, not about any one request
+  // shape. STRUCTURE ONLY for now - applyInputTypeGuard doesn't read
+  // this yet; the actual override-vs-PermissionRecord comparison is
+  // deliberately a later step.
+  canRead: boolean | null
+  canUpdate: boolean | null
 }
 
 // Real-table facts, only meaningful for a "fundamental" resource (one
@@ -62,6 +83,8 @@ export interface ResourceColumnMetadata {
 export interface ResourceTableMetadata {
   table: string
   alias: string
+  canCreate: boolean | null;
+  canDelete: boolean | null;
   columns: ResourceColumnMetadata[]
 }
 
@@ -121,10 +144,11 @@ const compiler = new CompilerV2()
 // client-supplied and therefore spoofable; this is the real session
 // cookie, same lookup every protected page already does. Returns the
 // session's own "userId" (the real DB user id - see auth-service.ts's
-// own "createSession({ userId: user.id, ... })"), not anything the
-// caller sent - applyInputTypeGuard/getPermissionSummary act as
-// exactly this user, never whoever a request body claims to be.
-async function requireUserId(): Promise<string | null> {
+// own "createSession({ userId: user.id, ... })") and "isOwner" (the
+// same session's own "userAccountType", captured at signin), not
+// anything the caller sent - applyInputTypeGuard/getPermissionSummary
+// act as exactly this user, never whoever a request body claims to be.
+async function requireSession(): Promise<{ userId: string; isOwner: boolean } | null> {
   const cookieStore = await cookies()
   const sessionId = cookieStore.get(SESSION_COOKIE_NAME)?.value
   if (!sessionId) {
@@ -134,7 +158,10 @@ async function requireUserId(): Promise<string | null> {
     if (error instanceof SessionStoreUnavailableError) return null
     throw error
   })
-  return session?.userId ?? null
+  if (!session) {
+    return null
+  }
+  return { userId: session.userId, isOwner: session.userAccountType === "owner" }
 }
 
 // Compiles the chunk and runs every resulting query in order, wrapping
@@ -174,14 +201,14 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
     return NextResponse.json({ error: `No backend found for id "${backendId}"` }, { status: 404 })
   }
 
-  const userId = await requireUserId()
-  console.log("GET /api/dynamic-api/:backendId userId", userId)
-  if (!userId) {
+  const session = await requireSession()
+  console.log("GET /api/dynamic-api/:backendId session", session)
+  if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
   }
 
   try {
-    const permissions = getPermissionSummary(backendId, userId)
+    const permissions = getPermissionSummary(backendId, session.userId, session.isOwner, resource.metadata)
     return NextResponse.json({ id: resource.id, metadata: resource.metadata ?? null, permissions })
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "Request failed" }, { status: 400 })
@@ -206,8 +233,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     return NextResponse.json({ error: `No backend found for id "${backendId}"` }, { status: 404 })
   }
 
-  const userId = await requireUserId()
-  if (!userId) {
+  const session = await requireSession()
+  if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
   }
 
@@ -247,7 +274,15 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     // static-chunk.ts) gets back an empty systemContext, so its own
     // pipeline's required variables fail loudly at compile time instead
     // of silently running with the wrong data.
-    const systemContext = applyInputTypeGuard(backendId, requestName, query?.inputType, body as Record<string, unknown>, userId)
+    const systemContext = applyInputTypeGuard(
+      backendId,
+      requestName,
+      query?.inputType,
+      body as Record<string, unknown>,
+      session.userId,
+      session.isOwner,
+      resource.metadata
+    )
 
     const schema = await getChunkAliasSchema(chunk)
     console.log(systemContext)

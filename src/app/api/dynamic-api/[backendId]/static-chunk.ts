@@ -13,46 +13,62 @@ import type { ResourceDefinition } from "./route"
 // class" pair) and run regenerate-fundamental-chunks so every already-
 // synced chunk picks it up - then this file can go back to just being
 // a snapshot, or be deleted.
-export const STATIC_STUDENTS_CHUNK: ResourceDefinition = {
-  id: "students",
+
+
+// A plain, in-repo snapshot of the real "user" chunk as orchestration-
+// backend currently serves it (pulled straight from GET /backend-
+// chunks on 2026-10-07) - same sandbox pattern as STATIC_STUDENTS_CHUNK
+// above, so "user"'s own inputType/pipeline design can be redesigned
+// here freely without a DB write on every iteration. Unlike students
+// (hand-curated), this is the generic buildFundamentalQueries template
+// output verbatim - every column is a flat "TEXT"+"client" field,
+// "create" requires all of them, "update" requires none but "id".
+export const STATIC_USER_CHUNK: ResourceDefinition = {
+  id: "user",
   version: 1,
   tableType: "fundamental",
   metadata: {
-    alias: "S",
-    table: "Students",
+    alias: "U",
+    table: "User",
+    canCreate: false,
+    canDelete: false,
     columns: [
-      { column: "id", keyType: "primary", dataType: "text" },
-      { column: "name", keyType: "none", dataType: "text" },
-      { column: "scholarId", keyType: "none", dataType: "text" },
-      {
-        column: "academicClassId",
-        keyType: "foreign",
-        dataType: "text",
-        backendChunkReference: "academic-class",
-        backendChunkReferenceField: "id",
-      },
+      { column: "id", keyType: "primary", dataType: "uuid", canRead: true, canUpdate: false },
+      { column: "uid", keyType: "none", dataType: "text", canRead: true, canUpdate: false },
+      { column: "email", keyType: "none", dataType: "text", canRead: true, canUpdate: false },
+      { column: "phone", keyType: "none", dataType: "text", canRead: null, canUpdate: null },
+      { column: "username", keyType: "none", dataType: "text", canRead: true, canUpdate: false },
+      { column: "userAccountType", keyType: "none", dataType: "text", canRead: false, canUpdate: false },
+      // Architecture-level, not per-user - no PermissionRecord should
+      // ever be able to make this readable, so it's forced here on the
+      // chunk's own column metadata rather than left to per-user data.
+      // "canUpdate" stays null (no override) - only canRead is decided
+      // here.
+      { column: "passwordHash", keyType: "none", dataType: "text", canRead: false, canUpdate: false },
+      { column: "passwordChangedAt", keyType: "none", dataType: "timestamp without time zone", canRead: true, canUpdate: false },
+      { column: "isEmailVerified", keyType: "none", dataType: "boolean", canRead: true, canUpdate: false },
+      { column: "isPhoneVerified", keyType: "none", dataType: "boolean", canRead: true, canUpdate: false },
+      { column: "status", keyType: "none", dataType: "text", canRead: true, canUpdate: true },
+      { column: "failedLoginAttempts", keyType: "none", dataType: "integer", canRead: true, canUpdate: false },
+      { column: "lockUntil", keyType: "none", dataType: "timestamp without time zone", canRead: true, canUpdate: false },
+      { column: "lastLoginAt", keyType: "none", dataType: "timestamp without time zone", canRead: true, canUpdate: false },
+      { column: "firstName", keyType: "none", dataType: "text", canRead: true, canUpdate: true },
+      { column: "lastName", keyType: "none", dataType: "text", canRead: true, canUpdate: true },
+      { column: "fileId", keyType: "none", dataType: "text", canRead: true, canUpdate: true },
+      { column: "fileObjectKey", keyType: "none", dataType: "text", canRead: true, canUpdate: true },
+      { column: "timezone", keyType: "none", dataType: "text", canRead: true, canUpdate: false },
+      { column: "createdAt", keyType: "none", dataType: "timestamp without time zone", canRead: true, canUpdate: false },
+      { column: "updatedAt", keyType: "none", dataType: "timestamp without time zone", canRead: true, canUpdate: false },
     ],
   },
   queries: [
     {
       requestName: "get",
-      // Schema-design in progress (see FieldDefinition in route.ts) -
-      // "get" first, everything else later. "page" (not "offset") is
-      // what the client actually sends; it still resolves to the
-      // "_offset" variable, but only together with "limit" (offset =
-      // (page-1)*limit via buildPagination) - a two-field computation,
-      // not a plain passthrough, hence its own "PAGE" type instead of
-      // "INTEGER". "_roleCondition" is declared even though nothing
-      // populates it yet - a known, pre-existing gap (see this file's
-      // "no real auth wired up" STUBs elsewhere), not new.
+      queryType: "default",
       inputType: {
         fields: { type: "FIELD_LIST", variable: "permittedFields", source: "system" },
         systemCondition: { type: "CONDITION", variable: "_systemCondition", source: "system" },
         clientConditions: { type: "CONDITION", variable: "_clientConditions", source: "client" },
-        // Key is "sortBy" (not "sort") to match the request body field
-        // name the frontend actually sends - see applyInputTypeGuard,
-        // which reads a client-sourced entry's value from the request
-        // body under this same key.
         sortBy: { type: "SORTING_LIST", variable: "_sortBy", source: "client" },
         limit: { type: "INTEGER", variable: "_limit", source: "client", default: 10 },
         page: { type: "INTEGER", variable: "_offset", source: "client", default: 1 },
@@ -63,11 +79,11 @@ VARIABLES(
   permittedFields,
   _systemCondition,
   _clientConditions,
-  _sortBy = "S.id:asc",
+  _sortBy = "U.id:asc",
   _limit = 10,
   _offset = 0
 ),
-FROM(Students AS S),
+FROM(User AS U),
 SELECT({{permittedFields}}),
 CONDITION(
   {{_systemCondition}} AND
@@ -82,7 +98,7 @@ VARIABLES(
   _systemCondition,
   _clientConditions
 ),
-FROM(Students AS S),
+FROM(User AS U),
 SELECT(COUNT(*)),
 CONDITION(
   {{_systemCondition}} AND
@@ -93,83 +109,162 @@ CONDITION(
     },
     {
       requestName: "create",
-      // One new shape beyond "get"/"distinct-values": "TEXT"+"client",
-      // a plain string passthrough. No per-field read check here, on
-      // purpose - canCreate on the chunk already implies being able to
-      // supply every one of its fields (there's no separate per-field
-      // "canCreate" in the permission model the way "update" has
-      // canUpdate). Every field is "required" - "create" needs all of
-      // them, not a partial set - which is what makes applyInputType
-      // Guard's own generic "missing + required throws" dispatch reject
-      // an incomplete create, same as the completeness check this used
-      // to do by hand. The coarse canCreate check itself stays
-      // requestName-level, not a field entry.
+      queryType: "default",
       inputType: {
         id: { type: "TEXT", variable: "id", source: "client", required: true },
-        name: { type: "TEXT", variable: "name", source: "client", required: true },
-        scholarId: { type: "TEXT", variable: "scholarId", source: "client", required: true },
-        academicClassId: { type: "TEXT", variable: "academicClassId", source: "client", required: true },
+        uid: { type: "TEXT", variable: "uid", source: "client", required: true },
+        email: { type: "TEXT", variable: "email", source: "client", required: true },
+        phone: { type: "TEXT", variable: "phone", source: "client", required: true },
+        username: { type: "TEXT", variable: "username", source: "client", required: true },
+        userAccountType: { type: "TEXT", variable: "userAccountType", source: "client", required: true },
+        passwordHash: { type: "TEXT", variable: "passwordHash", source: "client", required: true },
+        passwordChangedAt: { type: "TEXT", variable: "passwordChangedAt", source: "client", required: true },
+        isEmailVerified: { type: "TEXT", variable: "isEmailVerified", source: "client", required: true },
+        isPhoneVerified: { type: "TEXT", variable: "isPhoneVerified", source: "client", required: true },
+        status: { type: "TEXT", variable: "status", source: "client", required: true },
+        failedLoginAttempts: { type: "TEXT", variable: "failedLoginAttempts", source: "client", required: true },
+        lockUntil: { type: "TEXT", variable: "lockUntil", source: "client", required: true },
+        lastLoginAt: { type: "TEXT", variable: "lastLoginAt", source: "client", required: true },
+        firstName: { type: "TEXT", variable: "firstName", source: "client", required: true },
+        lastName: { type: "TEXT", variable: "lastName", source: "client", required: true },
+        fileId: { type: "TEXT", variable: "fileId", source: "client", required: true },
+        fileObjectKey: { type: "TEXT", variable: "fileObjectKey", source: "client", required: true },
+        timezone: { type: "TEXT", variable: "timezone", source: "client", required: true },
+        createdAt: { type: "TEXT", variable: "createdAt", source: "client", required: true },
+        updatedAt: { type: "TEXT", variable: "updatedAt", source: "client", required: true },
       },
       pipeline: [
         `
 VARIABLES(
   id,
-  name,
-  scholarId,
-  academicClassId
+  uid,
+  email,
+  phone,
+  username,
+  userAccountType,
+  passwordHash,
+  passwordChangedAt,
+  isEmailVerified,
+  isPhoneVerified,
+  status,
+  failedLoginAttempts,
+  lockUntil,
+  lastLoginAt,
+  firstName,
+  lastName,
+  fileId,
+  fileObjectKey,
+  timezone,
+  createdAt,
+  updatedAt
 ),
-CREATE(Students AS S),
+CREATE(User AS U),
 VALUES(
-  S.id = {{id}},
-  S.name = {{name}},
-  S.scholarId = {{scholarId}},
-  S.academicClassId = {{academicClassId}}
+  U.id = {{id}},
+  U.uid = {{uid}},
+  U.email = {{email}},
+  U.phone = {{phone}},
+  U.username = {{username}},
+  U.userAccountType = {{userAccountType}},
+  U.passwordHash = {{passwordHash}},
+  U.passwordChangedAt = {{passwordChangedAt}},
+  U.isEmailVerified = {{isEmailVerified}},
+  U.isPhoneVerified = {{isPhoneVerified}},
+  U.status = {{status}},
+  U.failedLoginAttempts = {{failedLoginAttempts}},
+  U.lockUntil = {{lockUntil}},
+  U.lastLoginAt = {{lastLoginAt}},
+  U.firstName = {{firstName}},
+  U.lastName = {{lastName}},
+  U.fileId = {{fileId}},
+  U.fileObjectKey = {{fileObjectKey}},
+  U.timezone = {{timezone}},
+  U.createdAt = {{createdAt}},
+  U.updatedAt = {{updatedAt}}
 )
 `,
       ],
     },
     {
       requestName: "update",
-      // "id" stays "TEXT"+"client" (no separate type needed) but is
-      // never in VALUES(...) - it's the row being targeted, not a value
-      // being written, and its own canUpdate is always false (it's the
-      // primary key), so it's excluded from the per-field canUpdate
-      // check by name in applyInputTypeGuard's own "update" handling -
-      // the same special status "id" always had, even before this
-      // redesign. Marked "required" (missing throws, via the same
-      // generic dispatch "create"'s own fields use) since "update"
-      // always needs to know which row - unlike the other fields, which
-      // stay unmarked since "update" is deliberately partial, an absent
-      // one is fine. "systemCondition"/"clientConditions" are
-      // additional, optional narrowing on top of "S.id = {{id}}" - not
-      // yet populated for "systemCondition" (same pre-existing, known
-      // gap as "get"'s own).
+      queryType: "default",
       inputType: {
         systemCondition: { type: "CONDITION", variable: "_systemCondition", source: "system" },
         clientConditions: { type: "CONDITION", variable: "_clientConditions", source: "client" },
         id: { type: "TEXT", variable: "id", source: "client", required: true },
-        name: { type: "TEXT", variable: "_name", source: "client" },
-        scholarId: { type: "TEXT", variable: "_scholarId", source: "client" },
-        academicClassId: { type: "TEXT", variable: "_academicClassId", source: "client" },
+        uid: { type: "TEXT", variable: "_uid", source: "client" },
+        email: { type: "TEXT", variable: "_email", source: "client" },
+        phone: { type: "TEXT", variable: "_phone", source: "client" },
+        username: { type: "TEXT", variable: "_username", source: "client" },
+        userAccountType: { type: "TEXT", variable: "_userAccountType", source: "client" },
+        passwordHash: { type: "TEXT", variable: "_passwordHash", source: "client" },
+        passwordChangedAt: { type: "TEXT", variable: "_passwordChangedAt", source: "client" },
+        isEmailVerified: { type: "TEXT", variable: "_isEmailVerified", source: "client" },
+        isPhoneVerified: { type: "TEXT", variable: "_isPhoneVerified", source: "client" },
+        status: { type: "TEXT", variable: "_status", source: "client" },
+        failedLoginAttempts: { type: "TEXT", variable: "_failedLoginAttempts", source: "client" },
+        lockUntil: { type: "TEXT", variable: "_lockUntil", source: "client" },
+        lastLoginAt: { type: "TEXT", variable: "_lastLoginAt", source: "client" },
+        firstName: { type: "TEXT", variable: "_firstName", source: "client" },
+        lastName: { type: "TEXT", variable: "_lastName", source: "client" },
+        fileId: { type: "TEXT", variable: "_fileId", source: "client" },
+        fileObjectKey: { type: "TEXT", variable: "_fileObjectKey", source: "client" },
+        timezone: { type: "TEXT", variable: "_timezone", source: "client" },
+        createdAt: { type: "TEXT", variable: "_createdAt", source: "client" },
+        updatedAt: { type: "TEXT", variable: "_updatedAt", source: "client" },
       },
       pipeline: [
         `
 VARIABLES(
   _systemCondition,
   _clientConditions,
-  _name,
-  _scholarId,
-  _academicClassId,
+  _uid,
+  _email,
+  _phone,
+  _username,
+  _userAccountType,
+  _passwordHash,
+  _passwordChangedAt,
+  _isEmailVerified,
+  _isPhoneVerified,
+  _status,
+  _failedLoginAttempts,
+  _lockUntil,
+  _lastLoginAt,
+  _firstName,
+  _lastName,
+  _fileId,
+  _fileObjectKey,
+  _timezone,
+  _createdAt,
+  _updatedAt,
   id
 ),
-UPDATE(Students AS S),
+UPDATE(User AS U),
 VALUES(
-  S.name = {{_name}},
-  S.scholarId = {{_scholarId}},
-  S.academicClassId = {{_academicClassId}}
+  U.uid = {{_uid}},
+  U.email = {{_email}},
+  U.phone = {{_phone}},
+  U.username = {{_username}},
+  U.userAccountType = {{_userAccountType}},
+  U.passwordHash = {{_passwordHash}},
+  U.passwordChangedAt = {{_passwordChangedAt}},
+  U.isEmailVerified = {{_isEmailVerified}},
+  U.isPhoneVerified = {{_isPhoneVerified}},
+  U.status = {{_status}},
+  U.failedLoginAttempts = {{_failedLoginAttempts}},
+  U.lockUntil = {{_lockUntil}},
+  U.lastLoginAt = {{_lastLoginAt}},
+  U.firstName = {{_firstName}},
+  U.lastName = {{_lastName}},
+  U.fileId = {{_fileId}},
+  U.fileObjectKey = {{_fileObjectKey}},
+  U.timezone = {{_timezone}},
+  U.createdAt = {{_createdAt}},
+  U.updatedAt = {{_updatedAt}}
 ),
 CONDITION(
-  S.id = {{id}} AND
+  U.id = {{id}} AND
   {{_systemCondition}} AND
   {{_clientConditions}}
 )
@@ -178,16 +273,7 @@ CONDITION(
     },
     {
       requestName: "delete",
-      // One new shape: "TEXT_LIST"+"client" - a bulk-capable target (one
-      // id or several, same "IN" condition either way - see
-      // backend-chunk-sync.service.ts's own "IN (not =)" reasoning).
-      // Unlike "distinct-values"'s "FIELD" (client picks which column,
-      // so it needs a canRead check), "id" here isn't client-chosen -
-      // it's always the primary key, same as "update"'s own "id" - so
-      // no per-field permission check, just required (applyInputType
-      // Guard's own generic dispatch throws if it's missing). The
-      // coarse canDelete check is requestName-level, not a field entry,
-      // same pattern as "create"'s own canCreate.
+      queryType: "default",
       inputType: {
         id: { type: "TEXT_LIST", variable: "id", source: "client", required: true },
       },
@@ -196,24 +282,14 @@ CONDITION(
 VARIABLES(
   id
 ),
-DELETE(Students AS S),
-CONDITION(S.id IN {{id}})
+DELETE(User AS U),
+CONDITION(U.id IN {{id}})
 `,
       ],
     },
     {
       requestName: "distinct-values",
-      // Same inputType-driven design as "get" (FIELD_LIST/CONDITION/
-      // INTEGER all reused as-is), plus one new shape: "FIELD"+"client"
-      // - which single column to fetch distinct values for. Unlike
-      // SORTING/CONDITION (an unreadable reference is just dropped),
-      // this request is entirely about the one field, so applyInputType
-      // Guard treats an unreadable one as a hard error, not a silent
-      // drop - same reasoning the old guard's own "field" handling had.
-      // "_uniqueSort" has no inputType entry of its own - it's always
-      // derived straight from the resolved field (DISTINCT with LIMIT/
-      // OFFSET but no ORDER BY has no guaranteed row order between
-      // pages), never an independent client input.
+      queryType: "default",
       inputType: {
         field: { type: "FIELD", variable: "_uniqueField", source: "client" },
         uniqueSort: { type: "SORTING", variable: "_uniqueSort", source: "system" },
@@ -232,7 +308,7 @@ VARIABLES(
   _limit = 10,
   _offset = 0
 ),
-FROM(Students AS S),
+FROM(User AS U),
 SELECT(DISTINCT {{_uniqueField}}),
 CONDITION(
   {{_systemCondition}} AND
@@ -248,7 +324,7 @@ VARIABLES(
   _systemCondition,
   _clientConditions
 ),
-FROM(Students AS S),
+FROM(User AS U),
 SELECT(COUNT(DISTINCT {{_uniqueField}})),
 CONDITION(
   {{_systemCondition}} AND
@@ -259,9 +335,10 @@ CONDITION(
     },
     {
       requestName: "meta",
+      queryType: "derived",
       pipeline: [
         `
-FROM(Students AS S),
+FROM(User AS U),
 COLUMNS(columnName, dataType)
 `,
       ],
@@ -270,5 +347,5 @@ COLUMNS(columnName, dataType)
 }
 
 export const STATIC_CHUNKS: Record<string, ResourceDefinition> = {
-  [STATIC_STUDENTS_CHUNK.id]: STATIC_STUDENTS_CHUNK,
+  [STATIC_USER_CHUNK.id]: STATIC_USER_CHUNK,
 }

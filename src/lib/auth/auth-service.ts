@@ -58,7 +58,7 @@ export async function signIn(email: string, password: string): Promise<SignInRes
 
   await userQuery.recordSuccessfulLogin(user.id)
 
-  const sessionId = await createSession({ userId: user.id, email: user.email })
+  const sessionId = await createSession({ userId: user.id, email: user.email, userAccountType: user.userAccountType })
 
   return { sessionId, user: { id: user.id, email: user.email, uid: user.uid } }
 }

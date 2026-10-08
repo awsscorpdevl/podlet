@@ -31,6 +31,10 @@ export interface ResourceQuery {
   // comment. Absent (not an empty object) on every other requestName
   // means "not designed yet," not "takes nothing."
   inputType?: Record<string, FieldDefinition>
+  // See dynamic-api's own route.ts - still being designed, loosely
+  // typed for now. Kept in sync here since this is a copy, not an
+  // import.
+  queryType?: string
   pipeline: string[]
 }
 
@@ -52,6 +56,11 @@ export interface ResourceColumnMetadata {
   keyType: "primary" | "foreign" | "none"
   backendChunkReference?: string
   backendChunkReferenceField?: string
+  // See dynamic-api's own route.ts - the chunk's own authored override,
+  // winning over whatever the per-user PermissionRecord says. Kept in
+  // sync here since this is a copy, not an import.
+  canRead: boolean | null
+  canUpdate: boolean | null
 }
 
 // Real-table facts, only meaningful for a "fundamental" resource (one
@@ -61,6 +70,8 @@ export interface ResourceColumnMetadata {
 export interface ResourceTableMetadata {
   table: string
   alias: string
+  canCreate: boolean | null
+  canDelete: boolean | null
   columns: ResourceColumnMetadata[]
 }
 
@@ -117,7 +128,7 @@ const compiler = new CompilerV2()
 // own "createSession({ userId: user.id, ... })"), not anything the
 // caller sent - applyInputTypeGuard/getPermissionSummary act as
 // exactly this user, never whoever a request body claims to be.
-async function requireUserId(): Promise<string | null> {
+async function requireSession(): Promise<{ userId: string; isOwner: boolean } | null> {
   const cookieStore = await cookies()
   const sessionId = cookieStore.get(SESSION_COOKIE_NAME)?.value
   if (!sessionId) {
@@ -127,7 +138,10 @@ async function requireUserId(): Promise<string | null> {
     if (error instanceof SessionStoreUnavailableError) return null
     throw error
   })
-  return session?.userId ?? null
+  if (!session) {
+    return null
+  }
+  return { userId: session.userId, isOwner: session.userAccountType === "owner" }
 }
 
 // Compiles the chunk and runs every resulting query in order, wrapping
@@ -167,14 +181,14 @@ export async function GET() {
     return NextResponse.json({ error: `No backend found for id "${backendId}"` }, { status: 404 })
   }
 
-  const userId = await requireUserId()
-  console.log("GET /api/auth/access-management/user userId", userId)
-  if (!userId) {
+  const session = await requireSession()
+  console.log("GET /api/auth/access-management/user session", session)
+  if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
   }
 
   try {
-    const permissions = getPermissionSummary(backendId, userId)
+    const permissions = getPermissionSummary(backendId, session.userId, session.isOwner, resource.metadata)
     return NextResponse.json({ id: resource.id, metadata: resource.metadata ?? null, permissions })
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "Request failed" }, { status: 400 })
@@ -199,8 +213,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: `No backend found for id "${backendId}"` }, { status: 404 })
   }
 
-  const userId = await requireUserId()
-  if (!userId) {
+  const session = await requireSession()
+  if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
   }
 
@@ -239,7 +253,15 @@ export async function POST(request: NextRequest) {
     // with no inputType gets back an empty systemContext, so its own
     // pipeline's required variables fail loudly at compile time instead
     // of silently running with the wrong data.
-    const systemContext = applyInputTypeGuard(backendId, requestName, query?.inputType, body as Record<string, unknown>, userId)
+    const systemContext = applyInputTypeGuard(
+      backendId,
+      requestName,
+      query?.inputType,
+      body as Record<string, unknown>,
+      session.userId,
+      session.isOwner,
+      resource.metadata
+    )
 
     const schema = await getChunkAliasSchema(chunk)
     console.log(systemContext)

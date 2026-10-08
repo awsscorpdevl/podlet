@@ -42,7 +42,7 @@ export async function verifyEmailOtp(email: string, otp: string): Promise<Verify
   await userQuery.verifyEmail(user.id)
   await userOtpQuery.deleteById(record.id)
 
-  const sessionId = await createSession({ userId: user.id, email: user.email })
+  const sessionId = await createSession({ userId: user.id, email: user.email, userAccountType: user.userAccountType })
   return { sessionId, user: { id: user.id, email: user.email, uid: user.uid } }
 }
 

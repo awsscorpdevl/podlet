@@ -27,6 +27,7 @@ const TABLES = [
   { title: "Students", url: "/admin/dashboard/table/students" },
   { title: "Academic Classes", url: "/admin/dashboard/table/academic-class" },
   { title: "Users", url: "/admin/dashboard/table/user" },
+  { title: "Roles", url: "/admin/dashboard/table/roles" },
 ]
 
 export function AppSidebar({

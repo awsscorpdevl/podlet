@@ -25,9 +25,9 @@ import {
 // session. Swap for a fetched list once that page exists.
 const TABLES = [
   { title: "Students", url: "/admin/dashboard/table/students" },
-  { title: "Academic Classes", url: "/admin/dashboard/table/academic-class" },
   { title: "Users", url: "/admin/dashboard/table/user" },
   { title: "Roles", url: "/admin/dashboard/table/roles" },
+  { title: "Role Assignments", url: "/admin/dashboard/table/role-assignment" },
 ]
 
 export function AppSidebar({

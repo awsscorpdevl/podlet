@@ -30,7 +30,7 @@ export const STATIC_USER_CHUNK: ResourceDefinition = {
   metadata: {
     alias: "U",
     table: "User",
-    canCreate: false,
+    canCreate: true,
     canDelete: false,
     columns: [
       { column: "id", keyType: "primary", dataType: "uuid", canRead: true, canUpdate: false },
@@ -45,20 +45,20 @@ export const STATIC_USER_CHUNK: ResourceDefinition = {
       // "canUpdate" stays null (no override) - only canRead is decided
       // here.
       { column: "passwordHash", keyType: "none", dataType: "text", canRead: false, canUpdate: false },
-      { column: "passwordChangedAt", keyType: "none", dataType: "timestamp without time zone", canRead: true, canUpdate: false },
+      { column: "passwordChangedAt", keyType: "none", dataType: "timestamp with time zone", canRead: true, canUpdate: false },
       { column: "isEmailVerified", keyType: "none", dataType: "boolean", canRead: true, canUpdate: false },
       { column: "isPhoneVerified", keyType: "none", dataType: "boolean", canRead: true, canUpdate: false },
       { column: "status", keyType: "none", dataType: "text", canRead: true, canUpdate: true },
       { column: "failedLoginAttempts", keyType: "none", dataType: "integer", canRead: true, canUpdate: false },
-      { column: "lockUntil", keyType: "none", dataType: "timestamp without time zone", canRead: true, canUpdate: false },
-      { column: "lastLoginAt", keyType: "none", dataType: "timestamp without time zone", canRead: true, canUpdate: false },
+      { column: "lockUntil", keyType: "none", dataType: "timestamp with time zone", canRead: true, canUpdate: false },
+      { column: "lastLoginAt", keyType: "none", dataType: "timestamp with time zone", canRead: true, canUpdate: false },
       { column: "firstName", keyType: "none", dataType: "text", canRead: true, canUpdate: true },
       { column: "lastName", keyType: "none", dataType: "text", canRead: true, canUpdate: true },
       { column: "fileId", keyType: "none", dataType: "text", canRead: true, canUpdate: true },
       { column: "fileObjectKey", keyType: "none", dataType: "text", canRead: true, canUpdate: true },
       { column: "timezone", keyType: "none", dataType: "text", canRead: true, canUpdate: false },
-      { column: "createdAt", keyType: "none", dataType: "timestamp without time zone", canRead: true, canUpdate: false },
-      { column: "updatedAt", keyType: "none", dataType: "timestamp without time zone", canRead: true, canUpdate: false },
+      { column: "createdAt", keyType: "none", dataType: "timestamp with time zone", canRead: true, canUpdate: false , ignoreInUpdate: true , ignoreInCreate: true  },
+      { column: "updatedAt", keyType: "none", dataType: "timestamp with time zone", canRead: true, canUpdate: false ,  ignoreInUpdate: true , ignoreInCreate: true  },
     ],
   },
   queries: [
@@ -130,8 +130,8 @@ CONDITION(
         fileId: { type: "TEXT", variable: "fileId", source: "client", required: true },
         fileObjectKey: { type: "TEXT", variable: "fileObjectKey", source: "client", required: true },
         timezone: { type: "TEXT", variable: "timezone", source: "client", required: true },
-        createdAt: { type: "TEXT", variable: "createdAt", source: "client", required: true },
-        updatedAt: { type: "TEXT", variable: "updatedAt", source: "client", required: true },
+        createdAt: { type: "TEXT", variable: "createdAt", source: "client", required: true, actionBeforeSetValue: "SET_SYSTEM_CURRENT_TIMESTAMPZ" },
+        updatedAt: { type: "TEXT", variable: "updatedAt", source: "client", required: true, actionBeforeSetValue: "SET_SYSTEM_CURRENT_TIMESTAMPZ" },
       },
       pipeline: [
         `
@@ -210,8 +210,8 @@ VALUES(
         fileId: { type: "TEXT", variable: "_fileId", source: "client" },
         fileObjectKey: { type: "TEXT", variable: "_fileObjectKey", source: "client" },
         timezone: { type: "TEXT", variable: "_timezone", source: "client" },
-        createdAt: { type: "TEXT", variable: "_createdAt", source: "client" },
-        updatedAt: { type: "TEXT", variable: "_updatedAt", source: "client" },
+        createdAt: { type: "TEXT", variable: "_createdAt", source: "client", actionBeforeSetValue: "DROP_USER_VALUE" },
+        updatedAt: { type: "TEXT", variable: "_updatedAt", source: "client", actionBeforeSetValue: "SET_SYSTEM_CURRENT_TIMESTAMPZ" },
       },
       pipeline: [
         `

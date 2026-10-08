@@ -49,6 +49,34 @@ export function UpdateRecordDialog({
     queryFn: () => fetchChunkMetadata(backendId),
   })
 
+  // A date/timestamp column's real value round-trips through
+  // NextResponse.json() on the way here, which turns whatever Postgres
+  // (via node-pg) returned into a fixed-format ISO string - always
+  // "YYYY-MM-DDTHH:MM:SS.sssZ", even for a plain "date" column (midnight,
+  // still full ISO). Native <input type="date">/"datetime-local"> need
+  // exactly "YYYY-MM-DD" / "YYYY-MM-DDTHH:MM:SS" with no trailing
+  // offset - slicing the fixed-position substring extracts that without
+  // parsing back into a Date and risking a LOCAL-timezone conversion
+  // shifting the displayed value away from what's actually stored.
+  function formatForInput(dataType: string | undefined, raw: unknown): string {
+    const text = raw === null || raw === undefined ? "" : String(raw)
+    if (dataType === "date") {
+      return text.slice(0, 10)
+    }
+    // node-pg returns "time with time zone" as "HH:MM:SS+OO" - the
+    // trailing offset isn't something <input type="time"> accepts, so
+    // without this branch it fell through to "return text" unchanged
+    // and the browser silently cleared the field instead of showing
+    // the row's actual value.
+    if (dataType === "time without time zone" || dataType === "time with time zone") {
+      return text.slice(0, 8)
+    }
+    if (dataType === "timestamp without time zone" || dataType === "timestamp with time zone") {
+      return text.slice(0, 19)
+    }
+    return text
+  }
+
   // A row's own values come back keyed "alias.column" (see
   // EmbeddedDataTable's own referenceKey) - this is the one place that
   // maps them back onto the plain column names CREATE/UPDATE's DSL (and
@@ -57,7 +85,8 @@ export function UpdateRecordDialog({
     if (!metadata) {
       return ""
     }
-    return String(row[`${metadata.alias}.${column}`] ?? "")
+    const dataType = metadata.columns.find((c) => c.column === column)?.dataType
+    return formatForInput(dataType, row[`${metadata.alias}.${column}`])
   }
 
   function canReadField(column: string): boolean {
@@ -75,7 +104,7 @@ export function UpdateRecordDialog({
   // no current value worth showing (it was never in "row" to begin
   // with, since GET's own SELECT already left it out), so there's
   // nothing sensible to prefill an input with.
-  const visibleColumns = metadata?.columns.filter((column) => canReadField(column.column)) ?? []
+  const visibleColumns = metadata?.columns.filter((column) => canReadField(column.column) && !column.ignoreInUpdate) ?? []
   const primaryKeyColumn = visibleColumns.find((column) => column.keyType === "primary")
   const rowId = primaryKeyColumn ? rowValue(primaryKeyColumn.column) : ""
 
@@ -189,7 +218,38 @@ export function UpdateRecordDialog({
                           setValues((v) => ({ ...v, [column.column]: checked ? "true" : "false" }))
                         }
                       />
+                    ) : column.dataType === "date" ? (
+                      <input
+                        type="date"
+                        disabled={!editable}
+                        value={values[column.column] ?? ""}
+                        onChange={(event) => setValues((v) => ({ ...v, [column.column]: event.target.value }))}
+                        className="rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-sm text-admin-text focus:outline-none focus:ring-2 focus:ring-admin-primary disabled:cursor-not-allowed disabled:opacity-50"
+                      />
+                    ) : column.dataType === "time without time zone" || column.dataType === "time with time zone" ? (
+                      // No native HTML input carries a UTC offset of its own -
+                      // "time with time zone" loses that part here, same
+                      // simplification "timestamp with time zone" makes below.
+                      <input
+                        type="time"
+                        step="1"
+                        disabled={!editable}
+                        value={values[column.column] ?? ""}
+                        onChange={(event) => setValues((v) => ({ ...v, [column.column]: event.target.value }))}
+                        className="rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-sm text-admin-text focus:outline-none focus:ring-2 focus:ring-admin-primary disabled:cursor-not-allowed disabled:opacity-50"
+                      />
+                    ) : column.dataType === "timestamp without time zone" || column.dataType === "timestamp with time zone" ? (
+                      <input
+                        type="datetime-local"
+                        step="1"
+                        disabled={!editable}
+                        value={values[column.column] ?? ""}
+                        onChange={(event) => setValues((v) => ({ ...v, [column.column]: event.target.value }))}
+                        className="rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-sm text-admin-text focus:outline-none focus:ring-2 focus:ring-admin-primary disabled:cursor-not-allowed disabled:opacity-50"
+                      />
                     ) : (
+                      // Covers "interval" (free-form "2 days 3 hours" syntax -
+                      // no native input fits) and everything else.
                       <input
                         type="text"
                         disabled={!editable}

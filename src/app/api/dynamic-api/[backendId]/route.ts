@@ -74,6 +74,15 @@ export interface ResourceColumnMetadata {
   // deliberately a later step.
   canRead: boolean | null
   canUpdate: boolean | null
+  // Frontend-only hints, not read by the permission guard (a column's
+  // own actionBeforeSetValue, e.g. SET_SYSTEM_CURRENT_TIMESTAMPZ/
+  // DROP_USER_VALUE on its create/update query inputType, is what
+  // actually makes the server ignore a client-sent value) - these just
+  // tell a create/update dialog not to bother rendering an input for a
+  // column the server is going to override or drop anyway, e.g.
+  // "createdAt"/"updatedAt".
+  ignoreInCreate?: boolean
+  ignoreInUpdate?: boolean
 }
 
 // Real-table facts, only meaningful for a "fundamental" resource (one

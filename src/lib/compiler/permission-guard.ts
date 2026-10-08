@@ -100,6 +100,25 @@ export type FieldSource = "client" | "system"
 // "create"/"update" handling), not field shapes.
 export type FieldType = "FIELD_LIST" | "CONDITION" | "SORTING" | "SORTING_LIST" | "PAGE" | "INTEGER" | "TEXT" | "TEXT_LIST" | "FIELD"
 
+// A "TEXT"+"client" field can declare one of these to take itself out
+// of the client's hands entirely, regardless of what's sent (or not
+// sent) in the request body:
+//   - "SET_SYSTEM_CURRENT_TIMESTAMPZ": ignore the client's value (if
+//     any) and use this server's own current time instead - for a
+//     column like "createdAt"/"updatedAt" that should always be
+//     system-authored, not client-supplied.
+//   - "DROP_USER_VALUE": ignore the client's value (if any) and don't
+//     set anything at all - for a column the system manages some OTHER
+//     way (a DB default/trigger, or simply "never touched by this
+//     request"), where sending a stray value should be silently
+//     harmless rather than an error.
+// Either way, the whole point is "never let the client's own value (or
+// lack of one) decide this field's outcome" - see applyInputTypeGuard's
+// own "update" per-field canUpdate loop, which skips its permission
+// check for exactly this reason: a value that's never taken from the
+// client needs no permission to not-be-taken.
+export type FieldAction = "SET_SYSTEM_CURRENT_TIMESTAMPZ" | "DROP_USER_VALUE"
+
 export interface FieldDefinition {
   type: FieldType
   variable: string
@@ -112,6 +131,7 @@ export interface FieldDefinition {
   // enforces it the same generic way: missing + required throws, missing
   // + not required is silently skipped (partial update).
   required?: boolean
+  actionBeforeSetValue?: FieldAction
 }
 
 // Walks a query's own inputType entries by their own declared key (the
@@ -222,7 +242,7 @@ export function applyInputTypeGuard(
     }
     case "update":
       for (const [key, definition] of entries) {
-        if (key === "id" || definition.source !== "client" || definition.type !== "TEXT") {
+        if (key === "id" || definition.source !== "client" || definition.type !== "TEXT" || definition.actionBeforeSetValue) {
           continue
         }
         const requested = raw[key]
@@ -325,6 +345,16 @@ export function applyInputTypeGuard(
       }
       case "TEXT": {
         if (definition.source !== "client") {
+          continue
+        }
+        // Neither action looks at "raw[key]" at all, by design - the
+        // whole point is that the client's own value (sent or not) never
+        // decides this field's outcome, so "required" is moot too.
+        if (definition.actionBeforeSetValue === "SET_SYSTEM_CURRENT_TIMESTAMPZ") {
+          systemContext[systemContextKey] = new Date().toISOString()
+          continue
+        }
+        if (definition.actionBeforeSetValue === "DROP_USER_VALUE") {
           continue
         }
         const requested = raw[key]

@@ -101,6 +101,12 @@ export function CreateRecordDialog({ backendId, onCreated }: { backendId: string
     return null
   }
 
+  // A column the server is going to override/drop regardless of what's
+  // sent (see its own actionBeforeSetValue, e.g. "createdAt") has
+  // nothing useful for this dialog to collect - showing an input for it
+  // would just be lying about what the user's input will do.
+  const visibleColumns = metadata.columns.filter((column) => !column.ignoreInCreate)
+
   return (
     <>
       <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -116,13 +122,13 @@ export function CreateRecordDialog({ backendId, onCreated }: { backendId: string
           </DialogHeader>
 
           <div className="min-h-56 flex-1 overflow-y-auto">
-            {metadata.columns.length === 0 && (
+            {visibleColumns.length === 0 && (
               <p className="text-sm text-admin-muted">This resource has no declared fields.</p>
             )}
 
-            {metadata.columns.length > 0 && (
+            {visibleColumns.length > 0 && (
               <div className="flex flex-col gap-3">
-                {metadata.columns.map((column) => (
+                {visibleColumns.map((column) => (
                 <div key={column.column} className="flex flex-col gap-1">
                   <label className="text-xs font-medium text-admin-muted">{column.column}</label>
                   {column.keyType === "foreign" && column.backendChunkReference ? (
@@ -156,7 +162,35 @@ export function CreateRecordDialog({ backendId, onCreated }: { backendId: string
                         setValues((v) => ({ ...v, [column.column]: checked ? "true" : "false" }))
                       }
                     />
+                  ) : column.dataType === "date" ? (
+                    <input
+                      type="date"
+                      value={values[column.column] ?? ""}
+                      onChange={(event) => setValues((v) => ({ ...v, [column.column]: event.target.value }))}
+                      className="rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-sm text-admin-text focus:outline-none focus:ring-2 focus:ring-admin-primary"
+                    />
+                  ) : column.dataType === "time without time zone" || column.dataType === "time with time zone" ? (
+                    // No native HTML input carries a UTC offset of its own -
+                    // "time with time zone" loses that part here, same
+                    // simplification "timestamp with time zone" makes below.
+                    <input
+                      type="time"
+                      step="1"
+                      value={values[column.column] ?? ""}
+                      onChange={(event) => setValues((v) => ({ ...v, [column.column]: event.target.value }))}
+                      className="rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-sm text-admin-text focus:outline-none focus:ring-2 focus:ring-admin-primary"
+                    />
+                  ) : column.dataType === "timestamp without time zone" || column.dataType === "timestamp with time zone" ? (
+                    <input
+                      type="datetime-local"
+                      step="1"
+                      value={values[column.column] ?? ""}
+                      onChange={(event) => setValues((v) => ({ ...v, [column.column]: event.target.value }))}
+                      className="rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-sm text-admin-text focus:outline-none focus:ring-2 focus:ring-admin-primary"
+                    />
                   ) : (
+                    // Covers "interval" (free-form "2 days 3 hours" syntax -
+                    // no native input fits) and everything else.
                     <input
                       type="text"
                       value={values[column.column] ?? ""}

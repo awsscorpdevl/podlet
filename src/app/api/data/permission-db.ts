@@ -20,34 +20,27 @@ export interface PermissionRecord {
 
 export const permissionDb: { records: PermissionRecord[] } = {
   records: [
-    // "students"/"academic-class" are the fundamental (single-table, no
-    // join) resources - full read access to every one of their own real
-    // fields. chunkId is "students" (not "student") because it's
-    // derived from the real table name ("Students") by
-    // BackendChunkSyncService, same as every other auto-created chunk
-    // below.
+    // "students" is the fundamental (single-table, no join) resource -
+    // full read access to every one of its own real fields. chunkId is
+    // "students" (not "student") because it's derived from the real
+    // table name ("Students") by BackendChunkSyncService, same as every
+    // other auto-created chunk below. Field list matches the table's
+    // CURRENT real columns (id/name/fatherName/motherName/createdAt/
+    // updatedAt) - the old scholarId/academicClassId shape and the
+    // separate "academic-class" chunk were from an earlier version of
+    // this table/template and no longer exist.
     {
       chunkId: "students",
-      userId: "f3c73016-ed30-4f6d-926a-a853b73df2da",
+      userId: "e34e0946-bc5d-4d63-851f-c5687b5391fa",
       canCreate: true,
       canDelete: true,
       fields: [
         { field: "S.id", canRead: true, canUpdate: false },
         { field: "S.name", canRead: true, canUpdate: true },
-        { field: "S.scholarId", canRead: true, canUpdate: true },
-        { field: "S.academicClassId", canRead: true, canUpdate: true },
-      ],
-    },
-    {
-      chunkId: "academic-class",
-      userId: "f3c73016-ed30-4f6d-926a-a853b73df2da",
-      canCreate: true,
-      canDelete: true,
-      fields: [
-        { field: "AC.id", canRead: true, canUpdate: false },
-        { field: "AC.name", canRead: true, canUpdate: true },
-        { field: "AC.session", canRead: true, canUpdate: true },
-        { field: "AC.code", canRead: true, canUpdate: true },
+        { field: "S.fatherName", canRead: true, canUpdate: true },
+        { field: "S.motherName", canRead: true, canUpdate: true },
+        { field: "S.createdAt", canRead: true, canUpdate: false },
+        { field: "S.updatedAt", canRead: true, canUpdate: false },
       ],
     },
     // Auth-schema fundamental chunks (see
@@ -58,7 +51,7 @@ export const permissionDb: { records: PermissionRecord[] } = {
     // permission set for this table should almost certainly exclude it.
     {
       chunkId: "user",
-      userId: "f3c73016-ed30-4f6d-926a-a853b73df2da",
+      userId: "e34e0946-bc5d-4d63-851f-c5687b5391fa",
       canCreate: true,
       canDelete: true,
       fields: [
@@ -87,7 +80,7 @@ export const permissionDb: { records: PermissionRecord[] } = {
     },
     {
       chunkId: "user-otp",
-      userId: "f3c73016-ed30-4f6d-926a-a853b73df2da",
+      userId: "e34e0946-bc5d-4d63-851f-c5687b5391fa",
       canCreate: true,
       canDelete: true,
       fields: [
@@ -104,7 +97,7 @@ export const permissionDb: { records: PermissionRecord[] } = {
     },
     {
       chunkId: "user-reset-token",
-      userId: "f3c73016-ed30-4f6d-926a-a853b73df2da",
+      userId: "e34e0946-bc5d-4d63-851f-c5687b5391fa",
       canCreate: true,
       canDelete: true,
       fields: [
@@ -119,7 +112,7 @@ export const permissionDb: { records: PermissionRecord[] } = {
     },
     {
       chunkId: "roles",
-      userId: "f3c73016-ed30-4f6d-926a-a853b73df2da",
+      userId: "e34e0946-bc5d-4d63-851f-c5687b5391fa",
       canCreate: true,
       canDelete: true,
       fields: [
@@ -131,7 +124,7 @@ export const permissionDb: { records: PermissionRecord[] } = {
     },
     {
       chunkId: "role-assignment",
-      userId: "f3c73016-ed30-4f6d-926a-a853b73df2da",
+      userId: "e34e0946-bc5d-4d63-851f-c5687b5391fa",
       canCreate: true,
       canDelete: true,
       fields: [
@@ -145,7 +138,7 @@ export const permissionDb: { records: PermissionRecord[] } = {
     },
     {
       chunkId: "table-access",
-      userId: "f3c73016-ed30-4f6d-926a-a853b73df2da",
+      userId: "e34e0946-bc5d-4d63-851f-c5687b5391fa",
       canCreate: true,
       canDelete: true,
       fields: [
@@ -159,7 +152,7 @@ export const permissionDb: { records: PermissionRecord[] } = {
     },
     {
       chunkId: "field-access",
-      userId: "f3c73016-ed30-4f6d-926a-a853b73df2da",
+      userId: "e34e0946-bc5d-4d63-851f-c5687b5391fa",
       canCreate: true,
       canDelete: true,
       fields: [
@@ -174,7 +167,7 @@ export const permissionDb: { records: PermissionRecord[] } = {
     },
     {
       chunkId: "permission-condition",
-      userId: "f3c73016-ed30-4f6d-926a-a853b73df2da",
+      userId: "e34e0946-bc5d-4d63-851f-c5687b5391fa",
       canCreate: true,
       canDelete: true,
       fields: [
@@ -184,19 +177,6 @@ export const permissionDb: { records: PermissionRecord[] } = {
         { field: "PC.filterField", canRead: true, canUpdate: true },
         { field: "PC.filterValue", canRead: true, canUpdate: true },
         { field: "PC.createdAt", canRead: true, canUpdate: false },
-      ],
-    },
-    // Auto-created by BackendChunkSyncService when the "FeeDetails"
-    // table was synced on the canvas (studentId is a real FK to
-    // "students" - see its backendChunkReference).
-    {
-      chunkId: "fee-details",
-      userId: "f3c73016-ed30-4f6d-926a-a853b73df2da",
-      canCreate: true,
-      canDelete: true,
-      fields: [
-        { field: "FD.id", canRead: true, canUpdate: false },
-        { field: "FD.studentId", canRead: true, canUpdate: true },
       ],
     },
   ],

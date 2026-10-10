@@ -31,7 +31,7 @@ export const permissionDb: { records: PermissionRecord[] } = {
     // this table/template and no longer exist.
     {
       chunkId: "students",
-      userId: "e34e0946-bc5d-4d63-851f-c5687b5391fa",
+      userId: "f0437754-57ce-4c4e-a733-7f5bb7cdd9e6",
       canCreate: true,
       canDelete: true,
       fields: [
@@ -51,7 +51,7 @@ export const permissionDb: { records: PermissionRecord[] } = {
     // permission set for this table should almost certainly exclude it.
     {
       chunkId: "user",
-      userId: "e34e0946-bc5d-4d63-851f-c5687b5391fa",
+      userId: "f0437754-57ce-4c4e-a733-7f5bb7cdd9e6",
       canCreate: true,
       canDelete: true,
       fields: [
@@ -80,7 +80,7 @@ export const permissionDb: { records: PermissionRecord[] } = {
     },
     {
       chunkId: "user-otp",
-      userId: "e34e0946-bc5d-4d63-851f-c5687b5391fa",
+      userId: "f0437754-57ce-4c4e-a733-7f5bb7cdd9e6",
       canCreate: true,
       canDelete: true,
       fields: [
@@ -97,7 +97,7 @@ export const permissionDb: { records: PermissionRecord[] } = {
     },
     {
       chunkId: "user-reset-token",
-      userId: "e34e0946-bc5d-4d63-851f-c5687b5391fa",
+      userId: "f0437754-57ce-4c4e-a733-7f5bb7cdd9e6",
       canCreate: true,
       canDelete: true,
       fields: [
@@ -112,7 +112,7 @@ export const permissionDb: { records: PermissionRecord[] } = {
     },
     {
       chunkId: "roles",
-      userId: "e34e0946-bc5d-4d63-851f-c5687b5391fa",
+      userId: "f0437754-57ce-4c4e-a733-7f5bb7cdd9e6",
       canCreate: true,
       canDelete: true,
       fields: [
@@ -124,7 +124,7 @@ export const permissionDb: { records: PermissionRecord[] } = {
     },
     {
       chunkId: "role-assignment",
-      userId: "e34e0946-bc5d-4d63-851f-c5687b5391fa",
+      userId: "f0437754-57ce-4c4e-a733-7f5bb7cdd9e6",
       canCreate: true,
       canDelete: true,
       fields: [
@@ -138,7 +138,7 @@ export const permissionDb: { records: PermissionRecord[] } = {
     },
     {
       chunkId: "table-access",
-      userId: "e34e0946-bc5d-4d63-851f-c5687b5391fa",
+      userId: "f0437754-57ce-4c4e-a733-7f5bb7cdd9e6",
       canCreate: true,
       canDelete: true,
       fields: [
@@ -152,7 +152,7 @@ export const permissionDb: { records: PermissionRecord[] } = {
     },
     {
       chunkId: "field-access",
-      userId: "e34e0946-bc5d-4d63-851f-c5687b5391fa",
+      userId: "f0437754-57ce-4c4e-a733-7f5bb7cdd9e6",
       canCreate: true,
       canDelete: true,
       fields: [
@@ -167,7 +167,7 @@ export const permissionDb: { records: PermissionRecord[] } = {
     },
     {
       chunkId: "permission-condition",
-      userId: "e34e0946-bc5d-4d63-851f-c5687b5391fa",
+      userId: "f0437754-57ce-4c4e-a733-7f5bb7cdd9e6",
       canCreate: true,
       canDelete: true,
       fields: [

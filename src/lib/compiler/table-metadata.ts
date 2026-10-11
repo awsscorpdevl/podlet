@@ -1,4 +1,4 @@
-import { CompilerV2, type AliasSchema, type ChunkV2 } from "@/lib/compiler/compiler"
+import { CompilerV2, extractPipelineAliasTables, extractWildcardAliases, type AliasSchema, type ChunkV2 } from "@/lib/compiler/compiler"
 import { getPool } from "@/lib/db/pool"
 
 // A chunk's own JOIN/SELECT shape defines a "virtual table" - not any
@@ -59,37 +59,29 @@ export async function getChunkVirtualTableMetadata(chunk: ChunkV2, ownerSystemCo
 // "alias.column", which is already unique per alias - no renaming
 // needed).
 //
-// Alias -> real table name is pulled from the chunk's own FROM/LOOKUP
-// clauses via a small, self-contained regex scan (not compiler.ts's
-// parser - kept fully independent of it on purpose).
+// Alias -> real table name comes from compiler.ts's own
+// extractPipelineAliasTables (a real parse, not a regex scan over the
+// pipeline text) - this used to have its own independent regex here,
+// but that silently broke the moment WITH(...)/USING(...)/LOOKUPL,R,F
+// existed (e.g. it would match a CTE's own internal FROM(...) instead
+// of the real outer one, since a bare regex can't tell "inside WITH's
+// parens" from "the real clause").
+//
+// Only fetched for an alias extractWildcardAliases says is actually
+// wildcard-expanded - not every alias in scope. This matters now that
+// USING/LOOKUP can point at a WITH(...) CTE rather than a real table:
+// a CTE has no information_schema.columns entry at all (it isn't a
+// persisted relation), so querying it unconditionally would fail even
+// when nothing in the query ever wildcards that alias.
 export async function getChunkAliasSchema(chunk: ChunkV2): Promise<AliasSchema> {
-  const aliasToTable = extractAliasTables(chunk.pipelines[0])
+  const aliasToTable = extractPipelineAliasTables(chunk.pipelines[0])
+  const wildcardAliases = extractWildcardAliases(chunk.pipelines[0])
   const schema: AliasSchema = {}
   for (const [alias, table] of aliasToTable) {
+    if (!wildcardAliases.has(alias)) continue
     schema[alias] = await getTableColumns(table)
   }
   return schema
-}
-
-// No base table declaration at all would mean this chunk has nothing
-// to expand a wildcard against - an empty schema, not an error.
-// FROM/CREATE/UPDATE/DELETE all declare their one base table the same
-// way ("KEYWORD(table AS alias)"), so one pattern covers all four.
-function extractAliasTables(main: string): Map<string, string> {
-  const aliasToTable = new Map<string, string>()
-
-  const baseMatch = main.match(/(?:FROM|CREATE|UPDATE|DELETE)\s*\(\s*(\w+)\s+AS\s+(\w+)\s*\)/i)
-  if (!baseMatch) {
-    return aliasToTable
-  }
-  aliasToTable.set(baseMatch[2], baseMatch[1])
-
-  const lookupPattern = /LOOKUP\s*\([^)]*=\s*(\w+)\.\w+\)\s*AS\s+(\w+)/gi
-  for (const match of main.matchAll(lookupPattern)) {
-    aliasToTable.set(match[2], match[1])
-  }
-
-  return aliasToTable
 }
 
 async function getTableColumns(tableName: string): Promise<string[]> {
@@ -118,5 +110,5 @@ async function getTableColumnDetails(tableName: string): Promise<ColumnDetail[]>
 // resulting array of row-sets to know which result belongs to which
 // alias.
 export function getChunkAliasOrder(chunk: ChunkV2): string[] {
-  return [...extractAliasTables(chunk.pipelines[0]).keys()]
+  return [...extractPipelineAliasTables(chunk.pipelines[0]).keys()]
 }

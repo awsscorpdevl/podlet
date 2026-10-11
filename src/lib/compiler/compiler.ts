@@ -169,11 +169,14 @@ export interface FromClause {
   alias: string
 }
 
+export type JoinType = "INNER" | "LEFT" | "RIGHT" | "FULL"
+
 export interface LookupClause {
   anchor: ColumnRef
   toTable: string
   toColumn: string
   alias: string
+  joinType: JoinType
 }
 
 // COUNT(DISTINCT ...)'s target is either a literal "alias.column" or a
@@ -207,7 +210,19 @@ export type AliasSchema = Record<string, string[]>
 // codegen, never pasted into the SQL string. This is what lets a chunk
 // of DSL text be fully "ready" (no further "{{name}}" to resolve)
 // while still never inlining a value into SQL.
-export type ConditionOperand = { kind: "column"; ref: ColumnRef } | { kind: "variable"; name: string } | { kind: "literal"; value: string }
+// "boolean" (TRUE/FALSE) and the two generator functions (UUID()/
+// NOW()) are all server-decided values, never client input - "boolean"
+// still binds as a real parameter like "literal" does, but
+// "generatedUuid"/"currentTimestamp" render straight into the SQL text
+// as gen_random_uuid()/now() (nothing to bind - there's no value to
+// bind until Postgres itself generates one at execution time).
+export type ConditionOperand =
+  | { kind: "column"; ref: ColumnRef }
+  | { kind: "variable"; name: string }
+  | { kind: "literal"; value: string }
+  | { kind: "boolean"; value: boolean }
+  | { kind: "generatedUuid" }
+  | { kind: "currentTimestamp" }
 
 export interface ComparisonNode {
   kind: "comparison"
@@ -258,7 +273,38 @@ export interface DynamicConditionNode {
   aliases: Set<string>
 }
 
-export type ConditionNode = ComparisonNode | InNode | LikeNode | OrGroupNode | DynamicConditionNode
+// "operand IS NULL" / "operand IS NOT NULL" - the one unary condition
+// in this grammar; every other kind compares two operands. Needed for
+// an anti-join (e.g. "LOOKUPL(...) AS X, CONDITION(X.col IS NULL)" to
+// find rows with no match on the left-joined side) - LOOKUP's own
+// equality ON clause can only ever express "these match", never "there
+// was no match".
+export interface IsNullNode {
+  kind: "isNull"
+  operand: ConditionOperand
+  negated: boolean
+}
+
+// "NOT EXISTS(<sub-query>)" - a correlated existence check. The
+// sub-query is parsed the same way a WITH(...) CTE's body is (same
+// FROM/LOOKUP*/SELECT/CONDITION grammar, terminated by its own ")"),
+// with one real difference: a CTE body is deliberately isolated (its
+// own fresh, empty alias scope - no outer correlation, matching real
+// SQL), but this one is SEEDED with whatever aliases are already in
+// scope where "NOT EXISTS(...)" appears, so its own CONDITION can
+// reference the outer query's alias (e.g. "NOT EXISTS(FROM(TableAccess
+// AS TA2), CONDITION(TA2.tableName = T.table_name))", correlating
+// against the outer FROM's own "T"). codegen only ever needs this
+// sub-query's FROM/LOOKUP/CONDITION - its own SELECT(...) is still
+// required to parse (parseFromShapedChunk needs one), but is otherwise
+// ignored and always rendered as "SELECT 1", standard practice for an
+// existence check that doesn't care which columns matched.
+export interface NotExistsNode {
+  kind: "notExists"
+  subquery: SelectChunkAst
+}
+
+export type ConditionNode = ComparisonNode | InNode | LikeNode | OrGroupNode | DynamicConditionNode | IsNullNode | NotExistsNode
 
 export interface SortEntry {
   ref: ColumnRef
@@ -282,9 +328,39 @@ export interface VariableDeclaration {
   default?: string | number
 }
 
+// WITH(name AS (<FROM-shaped sub-query>), ...) - a named, reusable
+// sub-SELECT, exactly as real SQL's own CTEs work. Each body is parsed
+// by the exact same parseFromShapedChunk as any top-level query (so it
+// gets FROM/LOOKUP/SELECT/CONDITION/SORTING/LIMIT/OFFSET for free), just
+// stopped at its own closing ")" instead of EOF. Referencing a CTE's
+// name later (in the outer query's own FROM/LOOKUP, or another CTE
+// declared after it) needs no special-casing anywhere - quoteIdent/
+// quoteQualifiedIdent don't distinguish "a real table" from "a WITH
+// name" and neither does Postgres once the WITH clause is textually
+// prepended, so the only new code is parsing+generating the WITH
+// clause itself.
+export interface CteDeclaration {
+  name: string
+  // Usually a SELECT-shaped body (a plain, read-only CTE). A
+  // CreateChunkAst or DeleteChunkAst body is a "data-modifying CTE" - a
+  // genuine Postgres feature, not something this grammar had to invent:
+  // "WITH(x AS (CREATE(...) ... RETURNING(...))) CREATE(...) FROM(x AS
+  // alias) ..." lets a second statement read straight off the first
+  // one's own affected/returned rows, in one atomic statement. The
+  // DELETE-shaped case is what a manual cascade delete needs: compute
+  // the rows to remove once (a plain SELECT-shaped CTE), delete the
+  // DEPENDENT table's rows first (a DELETE-shaped CTE, RETURNING
+  // nothing downstream needs to read, just needed to run before the
+  // next statement), then the outer DELETE removes the rows the first
+  // CTE identified - respecting a real FK's NO ACTION default, which
+  // would otherwise reject deleting a still-referenced row.
+  body: SelectChunkAst | CreateChunkAst | DeleteChunkAst
+}
+
 export interface SelectChunkAst {
   kind: "select"
   variables: Map<string, VariableDeclaration>
+  ctes: CteDeclaration[]
   from: FromClause
   lookups: LookupClause[]
   select: SelectArg
@@ -324,8 +400,31 @@ export interface ValueAssignment {
 export interface CreateChunkAst {
   kind: "create"
   variables: Map<string, VariableDeclaration>
+  // A CREATE may itself be a WITH(...)'s own CTE body (a
+  // data-modifying CTE, e.g. "WITH(x AS (CREATE(...) ... RETURNING(...)))
+  // CREATE(...) FROM(x AS ...) ...") - this field is only ever non-empty
+  // on the OUTER create of such a statement; a CTE's own body never
+  // declares further WITH(...) of its own (parseWith doesn't recurse).
+  ctes: CteDeclaration[]
   create: CreateClause
+  // Optional fan-out source - absent means the original single-row
+  // "INSERT ... VALUES (...)" shape, unchanged. Present means "INSERT
+  // ... SELECT ... FROM ..." instead: each VALUES(...) entry becomes
+  // one SELECT expression, evaluated once per row FROM (joined through
+  // any LOOKUP*s below) produces (a VALUES entry can then reference any
+  // of those aliases' own columns, not just {{variables}}/literals),
+  // and CONDITION filters which of those rows actually get inserted.
+  from?: FromClause
+  // Only ever meaningful alongside "from" - same LOOKUP*/JOIN mechanism
+  // SELECT already has, letting one generated row pull columns from
+  // more than just the FROM source itself (e.g. a data-modifying CTE's
+  // own RETURNING output, LOOKUP'd against a second real/catalog table).
+  lookups: LookupClause[]
   values: ValueAssignment[]
+  // Only ever meaningful alongside "from" - parseCreateChunk rejects it
+  // otherwise, same reasoning DELETE's own CONDITION already documents.
+  condition: ConditionNode[]
+  returning?: SelectArg
 }
 
 export interface UpdateClause {
@@ -353,18 +452,60 @@ export interface DeleteClause {
 export interface DeleteChunkAst {
   kind: "delete"
   variables: Map<string, VariableDeclaration>
+  ctes: CteDeclaration[]
   delete: DeleteClause
+  // USING(table AS alias) - zero or more extra tables/CTEs brought into
+  // scope for CONDITION (and RETURNING) to reference, compiling to
+  // Postgres's own "DELETE ... USING ... WHERE ...". This is how a
+  // DELETE reaches an anti-join result (e.g. "rows with no match in
+  // some other table/CTE") - DELETE has no LOOKUP/join clause of its
+  // own, unlike SELECT; USING plus an ordinary CONDITION comparison is
+  // the whole mechanism.
+  using: FromClause[]
   // Required, not optional - same reasoning as UPDATE's: a DELETE with
   // no WHERE empties the whole table, almost never what a chunk author
   // actually means.
   condition: ConditionNode[]
+  // RETURNING(...) - same entry grammar as SELECT(...) (alias.column,
+  // alias.*, *, COUNT(...)), rendered the same alias-prefixed way a
+  // top-level SELECT's own output is, so a DELETE's returned rows come
+  // back shaped exactly like a GET's would.
+  returning?: SelectArg
 }
 
 export type ChunkAst = SelectChunkAst | CreateChunkAst | UpdateChunkAst | DeleteChunkAst | ColumnsChunkAst
 
+// LOOKUP(...) (INNER JOIN, the original/default), LOOKUPL(...) (LEFT
+// JOIN), LOOKUPR(...) (RIGHT JOIN), LOOKUPF(...) (FULL JOIN) - same
+// "anchorAlias.column = newTable.column AS alias" syntax for all four,
+// only the join type differs. Checked via "keyword in
+// JOIN_TYPE_BY_KEYWORD" in the main clause loop, so adding one here is
+// the only change needed to recognize a new keyword there.
+const JOIN_TYPE_BY_KEYWORD: Record<string, JoinType> = {
+  LOOKUP: "INNER",
+  LOOKUPL: "LEFT",
+  LOOKUPR: "RIGHT",
+  LOOKUPF: "FULL",
+}
+
 class ParserV2 {
   private tokens: Token[] = []
   private pos = 0
+  // Set once, right after VARIABLES(...) is parsed at the very top of
+  // parse() - only read by parseConditionTerm's own "NOT EXISTS(...)"
+  // handling, which needs a variables map to hand to the nested
+  // parseFromShapedChunk call but has no parameter for one (threading
+  // "variables" through every CONDITION-parsing method's signature just
+  // for this one case wasn't worth it). Each top-level parse() call
+  // gets its own fresh ParserV2 instance, so this never leaks between
+  // pipelines - the one exception is the static parseAdHoc* re-parses
+  // (used to resolve a "{{name}}" SELECT/CONDITION/SORTING's own
+  // resolved text), which construct their own ParserV2 directly and
+  // never call parse() at all, so this stays at its default empty Map
+  // there - a NOT EXISTS(...) nested inside a dynamically-resolved
+  // "{{name}}" condition won't see the pipeline's own VARIABLES
+  // defaults. Edge case, not worth the signature churn to fix.
+  private currentVariables: Map<string, VariableDeclaration> = new Map()
 
   // A chunk is either a read (starts with FROM), a create (starts with
   // CREATE), an update (starts with UPDATE), or a delete (starts with
@@ -383,18 +524,97 @@ class ParserV2 {
         this.pos++
       }
     }
+    this.currentVariables = variables
+
+    // Optional "WITH(...)" block, same positioning as VARIABLES(...)
+    // above - meaningful for a read (FROM-shaped) chunk or a DELETE
+    // (via its own USING(...), see parseDeleteChunk); CREATE/UPDATE
+    // reject it below, since neither has anywhere to reference a CTE
+    // from.
+    let ctes: CteDeclaration[] = []
+    if (this.peekIdentUpper() === "WITH") {
+      ctes = this.parseWith(variables)
+      if (this.peek().type === "COMMA") {
+        this.pos++
+      }
+    }
 
     const first = this.peekIdentUpper()
     if (first === "CREATE") {
-      return this.parseCreateChunk(variables)
+      return this.parseCreateChunk(variables, ctes)
     }
     if (first === "UPDATE") {
+      if (ctes.length > 0) {
+        throw new Error(`Semantic error: WITH(...) can't be combined with UPDATE(...)`)
+      }
       return this.parseUpdateChunk(variables)
     }
     if (first === "DELETE") {
-      return this.parseDeleteChunk(variables)
+      return this.parseDeleteChunk(variables, ctes)
     }
-    return this.parseFromShapedChunk(variables)
+    const result = this.parseFromShapedChunk(variables)
+    if (ctes.length === 0) {
+      return result
+    }
+    if (result.kind !== "select") {
+      throw new Error(`Semantic error: WITH(...) can't be combined with COLUMNS(...)`)
+    }
+    return { ...result, ctes }
+  }
+
+  // "WITH(name AS (<sub-query>), name2 AS (<sub-query>), ...)" - each
+  // sub-query is parsed the same way any top-level read is, just
+  // terminated by its own ")" instead of EOF (see parseFromShapedChunk's
+  // own "terminator" parameter). Shares the same VARIABLES(...) pool as
+  // the rest of the pipeline - there's no separate per-CTE VARIABLES.
+  private parseWith(variables: Map<string, VariableDeclaration>): CteDeclaration[] {
+    this.expectKeyword("WITH", "WITH")
+    this.expect("LPAREN", "WITH")
+    const ctes: CteDeclaration[] = []
+    const names = new Set<string>()
+    for (;;) {
+      const name = this.consumeIdent("WITH")
+      if (names.has(name)) {
+        throw new Error(`Semantic error: WITH declares "${name}" more than once`)
+      }
+      names.add(name)
+      this.expectKeyword("AS", "WITH")
+      this.expect("LPAREN", "WITH")
+      // A data-modifying CTE (CREATE(...) ... RETURNING(...)) is the
+      // one other shape a CTE body can take, besides the usual
+      // SELECT-shaped read - checked by peeking the very next keyword,
+      // same way parse()'s own top-level dispatch picks CREATE/UPDATE/
+      // DELETE/a read apart.
+      // parseCreateChunk(..., "RPAREN") consumes its own closing paren
+      // as part of reaching that terminator (its last step is
+      // "this.expect(terminator, ...)", which advances);
+      // parseFromShapedChunk(..., "RPAREN") instead only ever peeks at
+      // its terminator without consuming it (its loop condition is
+      // "while (peek() !== terminator)"), leaving it for the caller -
+      // hence only the SELECT-shaped branch needs its own explicit
+      // "expect(RPAREN)" afterward.
+      let body: SelectChunkAst | CreateChunkAst | DeleteChunkAst
+      if (this.peekIdentUpper() === "CREATE") {
+        body = this.parseCreateChunk(variables, [], "RPAREN")
+      } else if (this.peekIdentUpper() === "DELETE") {
+        body = this.parseDeleteChunk(variables, [], "RPAREN")
+      } else {
+        const parsed = this.parseFromShapedChunk(variables, "RPAREN")
+        if (parsed.kind !== "select") {
+          throw new Error(`Semantic error: WITH's "${name}" must be a SELECT(...)-shaped, CREATE(...)-shaped, or DELETE(...)-shaped query, not COLUMNS(...)`)
+        }
+        body = parsed
+        this.expect("RPAREN", "WITH")
+      }
+      ctes.push({ name, body })
+      if (this.peek().type === "COMMA") {
+        this.pos++
+        continue
+      }
+      break
+    }
+    this.expect("RPAREN", "WITH")
+    return ctes
   }
 
   // "VARIABLES(name, _name, _name = default, ...)" - a name with no
@@ -437,50 +657,152 @@ class ParserV2 {
     return declarations
   }
 
-  private parseDeleteChunk(variables: Map<string, VariableDeclaration>): DeleteChunkAst {
+  // "terminator" lets this same method parse a WITH(...)'s own
+  // data-modifying CTE body (stops at its closing "RPAREN" instead of
+  // EOF, consuming it as its own last step) - same mechanism
+  // parseCreateChunk's own terminator already uses.
+  private parseDeleteChunk(
+    variables: Map<string, VariableDeclaration>,
+    ctes: CteDeclaration[],
+    terminator: TokenType = "EOF"
+  ): DeleteChunkAst {
     this.expectKeyword("DELETE", "chunk")
     this.expect("LPAREN", "DELETE")
     const table = this.consumeIdent("DELETE")
     this.expectKeyword("AS", "DELETE")
     const alias = this.consumeIdent("DELETE")
     this.expect("RPAREN", "DELETE")
+    const aliases = new Set([alias])
 
     if (this.peek().type === "COMMA") {
       this.pos++
+    }
+
+    // Zero or more USING(table AS alias) - brings an extra table/CTE
+    // into scope for CONDITION/RETURNING to reference, same "table[.table]
+    // AS alias" shape as FROM. Each one has to be declared (and its own
+    // alias added) before CONDITION is parsed, same "declare before
+    // reference" rule as everywhere else in this grammar.
+    const using: FromClause[] = []
+    while (this.peekIdentUpper() === "USING") {
+      this.pos++
+      const entry = this.parseFrom("USING")
+      if (aliases.has(entry.alias)) {
+        throw new Error(`Semantic error: chunk has more than one table aliased "${entry.alias}"`)
+      }
+      using.push(entry)
+      aliases.add(entry.alias)
+      if (this.peek().type === "COMMA") {
+        this.pos++
+      }
     }
 
     // Required - see DeleteChunkAst.condition's comment.
     this.expectKeyword("CONDITION", "chunk")
-    const condition = this.parseConditionArg(new Set([alias]))
+    const condition = this.parseConditionArg(aliases)
 
     if (this.peek().type === "COMMA") {
       this.pos++
     }
-    this.expect("EOF", "chunk")
 
-    return { kind: "delete", variables, delete: { table, alias }, condition }
+    let returning: SelectArg | undefined
+    if (this.peekIdentUpper() === "RETURNING") {
+      this.pos++
+      returning = this.parseSelectArg(aliases, "RETURNING")
+      if (this.peek().type === "COMMA") {
+        this.pos++
+      }
+    }
+
+    this.expect(terminator, "chunk")
+
+    return { kind: "delete", variables, ctes, delete: { table, alias }, using, condition, returning }
   }
 
-  private parseCreateChunk(variables: Map<string, VariableDeclaration>): CreateChunkAst {
+  // "terminator" lets this same method parse a WITH(...)'s own
+  // data-modifying CTE body (stops at its closing "RPAREN" instead of
+  // EOF), same reasoning as parseFromShapedChunk's own terminator.
+  private parseCreateChunk(
+    variables: Map<string, VariableDeclaration>,
+    ctes: CteDeclaration[],
+    terminator: TokenType = "EOF"
+  ): CreateChunkAst {
     this.expectKeyword("CREATE", "chunk")
     this.expect("LPAREN", "CREATE")
     const table = this.consumeIdent("CREATE")
     this.expectKeyword("AS", "CREATE")
     const alias = this.consumeIdent("CREATE")
     this.expect("RPAREN", "CREATE")
+    const aliases = new Set([alias])
 
     if (this.peek().type === "COMMA") {
       this.pos++
     }
 
-    const values = this.parseValuesArg(alias, "CREATE")
+    // Optional fan-out source - same "table[.table] AS alias" shape as
+    // FROM everywhere else. Declared (and its alias added to scope)
+    // before VALUES, so a value can read a per-row column off it.
+    let from: FromClause | undefined
+    const lookups: LookupClause[] = []
+    if (this.peekIdentUpper() === "FROM") {
+      this.pos++
+      from = this.parseFrom()
+      aliases.add(from.alias)
+      if (this.peek().type === "COMMA") {
+        this.pos++
+      }
+      // Zero or more LOOKUP*(...)s, same join mechanism as a plain read
+      // query - lets one generated row pull columns from more than just
+      // the FROM source itself.
+      while (this.peekIdentUpper() !== undefined && this.peekIdentUpper()! in JOIN_TYPE_BY_KEYWORD) {
+        const keyword = this.peekIdentUpper()!
+        this.pos++
+        const lookup = this.parseLookup(aliases, keyword, JOIN_TYPE_BY_KEYWORD[keyword])
+        if (aliases.has(lookup.alias)) {
+          throw new Error(`Semantic error: chunk has more than one table aliased "${lookup.alias}"`)
+        }
+        lookups.push(lookup)
+        aliases.add(lookup.alias)
+        if (this.peek().type === "COMMA") {
+          this.pos++
+        }
+      }
+    }
+
+    const values = this.parseValuesArg(alias, "CREATE", aliases)
 
     if (this.peek().type === "COMMA") {
       this.pos++
     }
-    this.expect("EOF", "chunk")
 
-    return { kind: "create", variables, create: { table, alias }, values }
+    let condition: ConditionNode[] = []
+    if (this.peekIdentUpper() === "CONDITION") {
+      if (!from) {
+        throw new Error(`Semantic error: CREATE's CONDITION(...) only makes sense alongside FROM(...) - a single-row CREATE has nothing to filter`)
+      }
+      this.pos++
+      condition = this.parseConditionArg(aliases)
+      if (this.peek().type === "COMMA") {
+        this.pos++
+      }
+    }
+
+    let returning: SelectArg | undefined
+    if (this.peekIdentUpper() === "RETURNING") {
+      this.pos++
+      // Real INSERT...RETURNING can only ever return the inserted
+      // table's own columns, never the FROM/LOOKUP sources' - "aliases"
+      // here is deliberately just [alias], not the wider scope VALUES/
+      // CONDITION get.
+      returning = this.parseSelectArg(new Set([alias]), "RETURNING")
+      if (this.peek().type === "COMMA") {
+        this.pos++
+      }
+    }
+
+    this.expect(terminator, "chunk")
+
+    return { kind: "create", variables, ctes, create: { table, alias }, from, lookups, values, condition, returning }
   }
 
   private parseUpdateChunk(variables: Map<string, VariableDeclaration>): UpdateChunkAst {
@@ -495,7 +817,7 @@ class ParserV2 {
       this.pos++
     }
 
-    const values = this.parseValuesArg(alias, "UPDATE")
+    const values = this.parseValuesArg(alias, "UPDATE", new Set([alias]))
 
     if (this.peek().type === "COMMA") {
       this.pos++
@@ -515,10 +837,16 @@ class ParserV2 {
 
   // Shared by CREATE and UPDATE: "VALUES(alias.column = operand, ...)" -
   // every entry must reference the one alias CREATE/UPDATE declared.
-  private parseValuesArg(alias: string, label: string): ValueAssignment[] {
+  // "aliases" is the full scope a value may read from - just [alias]
+  // for UPDATE (and for a plain single-row CREATE with no FROM), but
+  // also includes CREATE's own FROM alias when a fan-out insert's
+  // VALUES(...) needs to read a per-row column off it (e.g.
+  // "TA.tableName = T.table_name"). The left side of every assignment
+  // still always has to be the CREATE/UPDATE target's own "alias" -
+  // only the right side (parseConditionOperand) sees the wider scope.
+  private parseValuesArg(alias: string, label: string, aliases: Set<string>): ValueAssignment[] {
     this.expectKeyword("VALUES", label)
     this.expect("LPAREN", "VALUES")
-    const aliases = new Set([alias])
     const values: ValueAssignment[] = []
     for (;;) {
       const ref = this.parseColumnRef("VALUES")
@@ -542,7 +870,26 @@ class ParserV2 {
     return values
   }
 
-  private parseFromShapedChunk(variables: Map<string, VariableDeclaration>): SelectChunkAst | ColumnsChunkAst {
+  // "terminator" lets this same method parse a WITH(...)'s own CTE body
+  // (stops at its closing "RPAREN" instead of consuming to EOF) without
+  // duplicating the whole FROM/LOOKUP/SELECT/CONDITION/SORTING/LIMIT/
+  // OFFSET loop a second time. "seedAliases" starts the alias scope
+  // already populated - empty (the default) for a CTE body, which is
+  // deliberately isolated from the outer query same as real SQL;
+  // non-empty for a "NOT EXISTS(...)" sub-query, which (unlike a CTE)
+  // needs to correlate against whatever's already in scope where it
+  // appears. "requireSelect" is false only for that same NOT EXISTS
+  // case - its own SELECT(...)/COLUMNS(...) would be parsed and then
+  // immediately thrown away anyway (generateExistsSubqueryBody always
+  // emits "SELECT 1" regardless, standard practice for an existence
+  // check), so forcing an author to write one just to satisfy this
+  // shared parser would be pure boilerplate.
+  private parseFromShapedChunk(
+    variables: Map<string, VariableDeclaration>,
+    terminator: TokenType = "EOF",
+    seedAliases: Set<string> = new Set(),
+    requireSelect: boolean = true
+  ): SelectChunkAst | ColumnsChunkAst {
     let from: FromClause | undefined
     const lookups: LookupClause[] = []
     let select: SelectArg | undefined
@@ -551,9 +898,9 @@ class ParserV2 {
     let sorting: SortingArg = { kind: "static", entries: [] }
     let limit: LimitOffsetArg | undefined
     let offset: LimitOffsetArg | undefined
-    const aliases = new Set<string>()
+    const aliases = new Set(seedAliases)
 
-    while (this.peek().type !== "EOF") {
+    while (this.peek().type !== terminator) {
       const keyword = this.consumeIdent("chunk").toUpperCase()
 
       if (keyword === "FROM") {
@@ -562,8 +909,8 @@ class ParserV2 {
         }
         from = this.parseFrom()
         aliases.add(from.alias)
-      } else if (keyword === "LOOKUP") {
-        const lookup = this.parseLookup(aliases)
+      } else if (keyword in JOIN_TYPE_BY_KEYWORD) {
+        const lookup = this.parseLookup(aliases, keyword, JOIN_TYPE_BY_KEYWORD[keyword])
         if (aliases.has(lookup.alias)) {
           throw new Error(`Semantic error: chunk has more than one table aliased "${lookup.alias}"`)
         }
@@ -614,7 +961,7 @@ class ParserV2 {
     if (select && columns) {
       throw new Error(`Semantic error: chunk cannot have both SELECT(...) and COLUMNS(...)`)
     }
-    if (!select && !columns) {
+    if (!select && !columns && requireSelect) {
       throw new Error(`Semantic error: chunk is missing SELECT(...) or COLUMNS(...)`)
     }
 
@@ -625,7 +972,12 @@ class ParserV2 {
       return { kind: "columns", variables, from, lookups, columnNameLabel: columns.columnNameLabel, dataTypeLabel: columns.dataTypeLabel }
     }
 
-    return { kind: "select", variables, from, lookups, select: select as SelectArg, condition, sorting, limit, offset }
+    // Only reachable with no "select" when requireSelect was false (a
+    // NOT EXISTS(...) body) - this placeholder is never actually read
+    // (generateExistsSubqueryBody ignores chunk.select entirely), it
+    // just satisfies SelectChunkAst's own non-optional "select" field.
+    const resolvedSelect: SelectArg = select ?? { kind: "static", entries: [], distinct: false }
+    return { kind: "select", variables, ctes: [], from, lookups, select: resolvedSelect, condition, sorting, limit, offset }
   }
 
   // "COLUMNS(columnNameLabel, dataTypeLabel)" - the two identifiers only
@@ -641,32 +993,58 @@ class ParserV2 {
     return { columnNameLabel, dataTypeLabel }
   }
 
-  private parseFrom(): FromClause {
-    this.expect("LPAREN", "FROM")
-    const table = this.consumeIdent("FROM")
-    this.expectKeyword("AS", "FROM")
-    const alias = this.consumeIdent("FROM")
-    this.expect("RPAREN", "FROM")
+  // "label" is just which keyword to name in this call's own error
+  // messages - FROM(...) and DELETE's own USING(...) entries share this
+  // exact same "table[.table] AS alias" shape.
+  private parseFrom(label: string = "FROM"): FromClause {
+    this.expect("LPAREN", label)
+    let table = this.consumeIdent(label)
+    // Optional one-level schema qualification (e.g.
+    // "information_schema.tables") - the only identifier position in
+    // this grammar that may be dotted; every other identifier (columns,
+    // aliases, CREATE/UPDATE/DELETE/LOOKUP targets) still has to be a
+    // single bare word. See quoteQualifiedIdent, the one place that
+    // re-quotes each part separately rather than rejecting the dot
+    // outright the way quoteIdent does.
+    if (this.peek().type === "DOT") {
+      this.pos++
+      const tableInSchema = this.consumeIdent(label)
+      table = `${table}.${tableInSchema}`
+    }
+    this.expectKeyword("AS", label)
+    const alias = this.consumeIdent(label)
+    this.expect("RPAREN", label)
     return { table, alias }
   }
 
   // LOOKUP(anchorAlias.column = newTable.column) AS alias - the left
   // side must already be declared; the right side is a fresh real
   // table name being joined in.
-  private parseLookup(aliases: Set<string>): LookupClause {
-    this.expect("LPAREN", "LOOKUP")
-    const anchor = this.parseColumnRef("LOOKUP")
+  private parseLookup(aliases: Set<string>, keyword: string, joinType: JoinType): LookupClause {
+    this.expect("LPAREN", keyword)
+    const anchor = this.parseColumnRef(keyword)
     if (!aliases.has(anchor.alias)) {
-      throw new Error(`Semantic error: LOOKUP references alias "${anchor.alias}", which hasn't been declared yet`)
+      throw new Error(`Semantic error: ${keyword} references alias "${anchor.alias}", which hasn't been declared yet`)
     }
-    this.expect("EQUALS", "LOOKUP")
-    const toTable = this.consumeIdent("LOOKUP")
-    this.expect("DOT", "LOOKUP")
-    const toColumn = this.consumeIdent("LOOKUP")
-    this.expect("RPAREN", "LOOKUP")
-    this.expectKeyword("AS", "LOOKUP")
-    const alias = this.consumeIdent("LOOKUP")
-    return { anchor, toTable, toColumn, alias }
+    this.expect("EQUALS", keyword)
+    let toTable = this.consumeIdent(keyword)
+    this.expect("DOT", keyword)
+    let toColumn = this.consumeIdent(keyword)
+    // Same optional one-level schema qualification FROM's own table name
+    // allows (see parseFrom/quoteQualifiedIdent) - "schema.table.column"
+    // tokenizes as IDENT DOT IDENT DOT IDENT, indistinguishable from
+    // "table.column" until this second DOT either is or isn't there. If
+    // it is, what was just read as toColumn was actually the table's own
+    // continuation.
+    if (this.peek().type === "DOT") {
+      toTable = `${toTable}.${toColumn}`
+      this.pos++
+      toColumn = this.consumeIdent(keyword)
+    }
+    this.expect("RPAREN", keyword)
+    this.expectKeyword("AS", keyword)
+    const alias = this.consumeIdent(keyword)
+    return { anchor, toTable, toColumn, alias, joinType }
   }
 
   private parseColumnRef(label: string): ColumnRef {
@@ -698,8 +1076,12 @@ class ParserV2 {
   // comes first, before either a literal entry list or a "{{name}}"
   // variable - it applies to the SELECT as a whole, not to any one
   // entry.
-  private parseSelectArg(aliases: Set<string>): SelectArg {
-    this.expect("LPAREN", "SELECT")
+  // "label" names the call in its own error messages - SELECT(...) and
+  // DELETE's own RETURNING(...) share this exact same entry grammar
+  // (alias.column, alias.*, *, COUNT(...), DISTINCT, a "{{name}}"
+  // variable).
+  private parseSelectArg(aliases: Set<string>, label: string = "SELECT"): SelectArg {
+    this.expect("LPAREN", label)
     let distinct = false
     if (this.peekIdentUpper() === "DISTINCT") {
       this.pos++
@@ -708,11 +1090,11 @@ class ParserV2 {
     if (this.peek().type === "VARIABLE") {
       const name = this.peek().value as string
       this.pos++
-      this.expect("RPAREN", "SELECT")
+      this.expect("RPAREN", label)
       return { kind: "variable", name, distinct }
     }
-    const entries = this.parseSelectEntries("SELECT", aliases)
-    this.expect("RPAREN", "SELECT")
+    const entries = this.parseSelectEntries(label, aliases)
+    this.expect("RPAREN", label)
     return { kind: "static", entries, distinct }
   }
 
@@ -833,16 +1215,30 @@ class ParserV2 {
   }
 
   // A leading "(" is always a parenthesized OR-group. Otherwise, a bare
-  // "{{name}}" not immediately followed by "=", "IN", or "LIKE" is a
-  // whole dynamic term; anything else is the left operand of a
-  // comparison.
+  // "{{name}}" not immediately followed by "=", "IN", "LIKE", or "IS" is
+  // a whole dynamic term; anything else is the left operand of a
+  // comparison (or of "IS [NOT] NULL" - the one unary one).
   private parseConditionTerm(label: string, aliases: Set<string>): ConditionNode {
     if (this.peek().type === "LPAREN") {
       return this.parseOrGroup(label, aliases)
     }
+    if (this.peekIdentUpper() === "NOT" && this.peekIdentUpperAt(1) === "EXISTS") {
+      this.pos += 2
+      this.expect("LPAREN", label)
+      // Seeded with the CURRENT alias scope (unlike a WITH(...) CTE
+      // body, which deliberately starts empty - see parseWith) so this
+      // sub-query's own CONDITION can correlate against whatever's
+      // already in scope out here (e.g. the outer FROM's own alias).
+      const subquery = this.parseFromShapedChunk(this.currentVariables, "RPAREN", aliases, false)
+      this.expect("RPAREN", label)
+      if (subquery.kind !== "select") {
+        throw new Error(`Semantic error: NOT EXISTS(...) must be a SELECT(...)-shaped query, not COLUMNS(...)`)
+      }
+      return { kind: "notExists", subquery }
+    }
     const next = this.tokens[this.pos + 1]
     const nextIsOperator =
-      next?.type === "EQUALS" || (next?.type === "IDENT" && ["IN", "LIKE"].includes((next.value as string).toUpperCase()))
+      next?.type === "EQUALS" || (next?.type === "IDENT" && ["IN", "LIKE", "IS"].includes((next.value as string).toUpperCase()))
     if (this.peek().type === "VARIABLE" && !nextIsOperator) {
       const name = this.peek().value as string
       this.pos++
@@ -859,6 +1255,16 @@ class ParserV2 {
       const right = this.parseConditionOperand(label, aliases)
       return { kind: "like", left, right }
     }
+    if (this.peekIdentUpper() === "IS") {
+      this.pos++
+      let negated = false
+      if (this.peekIdentUpper() === "NOT") {
+        this.pos++
+        negated = true
+      }
+      this.expectKeyword("NULL", label)
+      return { kind: "isNull", operand: left, negated }
+    }
     this.expect("EQUALS", label)
     const right = this.parseConditionOperand(label, aliases)
     return { kind: "comparison", left, right }
@@ -874,6 +1280,26 @@ class ParserV2 {
       const value = this.peek().value as string
       this.pos++
       return { kind: "literal", value }
+    }
+    // TRUE/FALSE and the two zero-arg generator functions all have to
+    // be checked before falling through to parseColumnRef below, since
+    // they're otherwise indistinguishable from a bare identifier at
+    // this point - what disambiguates each is what comes right after:
+    // a real column ref always continues with "DOT column", a
+    // generator function always continues with "LPAREN RPAREN".
+    if (this.peek().type === "IDENT") {
+      const word = (this.peek().value as string).toUpperCase()
+      if (word === "TRUE" || word === "FALSE") {
+        this.pos++
+        return { kind: "boolean", value: word === "TRUE" }
+      }
+      if (word === "UUID" || word === "NOW") {
+        const opensCall = this.tokens[this.pos + 1]?.type === "LPAREN" && this.tokens[this.pos + 2]?.type === "RPAREN"
+        if (opensCall) {
+          this.pos += 3
+          return word === "UUID" ? { kind: "generatedUuid" } : { kind: "currentTimestamp" }
+        }
+      }
     }
     const ref = this.parseColumnRef(label)
     if (!aliases.has(ref.alias)) {
@@ -979,6 +1405,14 @@ class ParserV2 {
     return token.type === "IDENT" ? (token.value as string).toUpperCase() : undefined
   }
 
+  // Same as peekIdentUpper, but at an offset - needed for a two-word
+  // keyword like "NOT EXISTS" (no single token for it), where the
+  // second word has to be checked without consuming the first.
+  private peekIdentUpperAt(offset: number): string | undefined {
+    const token = this.tokens[this.pos + offset]
+    return token?.type === "IDENT" ? (token.value as string).toUpperCase() : undefined
+  }
+
   private expect(type: TokenType, label: string): void {
     if (this.peek().type !== type) {
       throw new Error(`Semantic error: ${label}: expected ${type}, got ${JSON.stringify(this.peek())}`)
@@ -1015,13 +1449,13 @@ class CodeGenerationV2 {
   // needing to special-case it.
   generate(chunk: ChunkAst, systemContext: Record<string, unknown>, schema?: AliasSchema): { sql: string; params: unknown[] }[] {
     if (chunk.kind === "create") {
-      return [this.generateCreate(chunk, systemContext)]
+      return [this.generateCreate(chunk, systemContext, schema)]
     }
     if (chunk.kind === "update") {
       return [this.generateUpdate(chunk, systemContext)]
     }
     if (chunk.kind === "delete") {
-      return [this.generateDelete(chunk, systemContext)]
+      return [this.generateDelete(chunk, systemContext, schema)]
     }
     if (chunk.kind === "columns") {
       return this.generateColumns(chunk)
@@ -1031,16 +1465,44 @@ class CodeGenerationV2 {
 
   private generateSelect(chunk: SelectChunkAst, systemContext: Record<string, unknown>, schema?: AliasSchema): { sql: string; params: unknown[] } {
     const params: unknown[] = []
+    const body = this.generateSelectBody(chunk, systemContext, schema, params, false)
+    if (chunk.ctes.length === 0) {
+      return { sql: body, params }
+    }
+    // Every CTE shares this same "params" array (mutated in place by
+    // each generateSelectBody call) so every "$N" placeholder across
+    // the WHOLE compiled statement - CTEs and the outer query alike -
+    // stays correctly numbered, regardless of which part of the SQL
+    // text a given placeholder ends up in.
+    const cteSql = chunk.ctes.map((cte) => this.generateCteSql(cte, systemContext, schema, params)).join(", ")
+    return { sql: `WITH ${cteSql} ${body}`, params }
+  }
+
+  // "isCte" turns off the alias-prefixed "AS \"alias.column\"" output
+  // labeling (see renderSelectEntries/expandWildcardAlias) for a CTE's
+  // own SELECT - that convention exists so a TOP-LEVEL query's result
+  // rows come back keyed "alias.column" for the client, but a CTE's
+  // result is only ever read by the rest of the SAME compiled
+  // statement, never serialized out - and since this grammar has no way
+  // to write a column reference containing a literal "." (parseColumnRef
+  // only ever reads "alias DOT column", never a dotted identifier as one
+  // token), an alias-prefixed CTE output column could never be
+  // referenced by anything downstream anyway. A bare label does mean a
+  // CTE selecting two joined aliases' same-named column needs an
+  // explicit "AS" to disambiguate - the author's job, same as plain SQL,
+  // not something worth forcing a prefix on every CTE column to guard
+  // against.
+  private generateSelectBody(chunk: SelectChunkAst, systemContext: Record<string, unknown>, schema: AliasSchema | undefined, params: unknown[], isCte: boolean): string {
     const aliasOrder = [chunk.from.alias, ...chunk.lookups.map((lookup) => lookup.alias)]
     const aliases = new Set(aliasOrder)
     const variables = chunk.variables
 
     const selectEntries = this.resolveSelect(chunk.select, aliases, variables, systemContext)
     const distinctKeyword = chunk.select.distinct ? "DISTINCT " : ""
-    let sql = `SELECT ${distinctKeyword}${this.renderSelectEntries(selectEntries, aliasOrder, aliases, variables, systemContext, schema)} FROM ${this.quoteIdent(chunk.from.table)} AS ${this.quoteIdent(chunk.from.alias)}`
+    let sql = `SELECT ${distinctKeyword}${this.renderSelectEntries(selectEntries, aliasOrder, aliases, variables, systemContext, schema, isCte)} FROM ${this.quoteQualifiedIdent(chunk.from.table)} AS ${this.quoteIdent(chunk.from.alias)}`
 
     for (const lookup of chunk.lookups) {
-      sql += ` INNER JOIN ${this.quoteIdent(lookup.toTable)} AS ${this.quoteIdent(lookup.alias)} ON ${this.quoteIdent(lookup.anchor.alias)}.${this.quoteIdent(lookup.anchor.column)} = ${this.quoteIdent(lookup.alias)}.${this.quoteIdent(lookup.toColumn)}`
+      sql += ` ${lookup.joinType} JOIN ${this.quoteQualifiedIdent(lookup.toTable)} AS ${this.quoteIdent(lookup.alias)} ON ${this.quoteIdent(lookup.anchor.alias)}.${this.quoteIdent(lookup.anchor.column)} = ${this.quoteIdent(lookup.alias)}.${this.quoteIdent(lookup.toColumn)}`
     }
 
     const conditionSql = chunk.condition
@@ -1062,15 +1524,75 @@ class CodeGenerationV2 {
       sql += ` OFFSET ${this.generateLimitOffsetOperand(chunk.offset, variables, systemContext, params)}`
     }
 
-    return { sql, params }
+    return sql
   }
 
-  private generateCreate(chunk: CreateChunkAst, systemContext: Record<string, unknown>): { sql: string; params: unknown[] } {
+  private generateCreate(chunk: CreateChunkAst, systemContext: Record<string, unknown>, schema?: AliasSchema): { sql: string; params: unknown[] } {
     const params: unknown[] = []
+    const body = this.generateCreateBody(chunk, systemContext, schema, params, false)
+    if (chunk.ctes.length === 0) {
+      return { sql: body, params }
+    }
+    const cteSql = chunk.ctes.map((cte) => this.generateCteSql(cte, systemContext, schema, params)).join(", ")
+    return { sql: `WITH ${cteSql} ${body}`, params }
+  }
+
+  // "isCte" controls RETURNING's own output labeling exactly the way
+  // generateSelectBody's own "isCte" controls SELECT's - bare column
+  // names for a data-modifying CTE's own RETURNING (so the rest of the
+  // statement can reference e.g. "NTA.id" normally), alias-prefixed
+  // "alias.column" for a real top-level result.
+  private generateCreateBody(chunk: CreateChunkAst, systemContext: Record<string, unknown>, schema: AliasSchema | undefined, params: unknown[], isCte: boolean): string {
     const columns = chunk.values.map((assignment) => this.quoteIdent(assignment.ref.column))
-    const placeholders = chunk.values.map((assignment) => this.generateConditionOperand(assignment.value, chunk.variables, systemContext, params))
-    const sql = `INSERT INTO ${this.quoteIdent(chunk.create.table)} AS ${this.quoteIdent(chunk.create.alias)} (${columns.join(", ")}) VALUES (${placeholders.join(", ")})`
-    return { sql, params }
+
+    let sql: string
+    if (chunk.from) {
+      // Fan-out: one SELECT expression per VALUES(...) entry, evaluated
+      // once per row the FROM source (joined through any LOOKUP*s below)
+      // produces - "INSERT ... SELECT ... FROM ..." instead of "INSERT
+      // ... VALUES (...)". A value here can be a {{variable}} (same for
+      // every row), a literal/boolean/generator function, or a column
+      // off any of those aliases (a genuine per-row value) -
+      // generateConditionOperand already handles all of these the same
+      // way VALUES/CONDITION do everywhere else.
+      const exprs = chunk.values.map((assignment) => this.generateConditionOperand(assignment.value, chunk.variables, systemContext, params))
+      sql = `INSERT INTO ${this.quoteIdent(chunk.create.table)} AS ${this.quoteIdent(chunk.create.alias)} (${columns.join(", ")}) SELECT ${exprs.join(", ")} FROM ${this.quoteQualifiedIdent(chunk.from.table)} AS ${this.quoteIdent(chunk.from.alias)}`
+      for (const lookup of chunk.lookups) {
+        sql += ` ${lookup.joinType} JOIN ${this.quoteQualifiedIdent(lookup.toTable)} AS ${this.quoteIdent(lookup.alias)} ON ${this.quoteIdent(lookup.anchor.alias)}.${this.quoteIdent(lookup.anchor.column)} = ${this.quoteIdent(lookup.alias)}.${this.quoteIdent(lookup.toColumn)}`
+      }
+      const conditionSql = chunk.condition
+        .map((term) => this.generateConditionTerm(term, chunk.variables, systemContext, params))
+        .filter((text): text is string => typeof text === "string")
+      if (conditionSql.length > 0) {
+        sql += ` WHERE ${conditionSql.join(" AND ")}`
+      }
+    } else {
+      const placeholders = chunk.values.map((assignment) => this.generateConditionOperand(assignment.value, chunk.variables, systemContext, params))
+      sql = `INSERT INTO ${this.quoteIdent(chunk.create.table)} AS ${this.quoteIdent(chunk.create.alias)} (${columns.join(", ")}) VALUES (${placeholders.join(", ")})`
+    }
+
+    if (chunk.returning) {
+      const aliasOrder = [chunk.create.alias]
+      const aliases = new Set(aliasOrder)
+      const returningEntries = this.resolveSelect(chunk.returning, aliases, chunk.variables, systemContext)
+      sql += ` RETURNING ${this.renderSelectEntries(returningEntries, aliasOrder, aliases, chunk.variables, systemContext, schema, isCte)}`
+    }
+
+    return sql
+  }
+
+  // Shared by generateSelect/generateCreate/generateDelete - each CTE's
+  // own body is either SELECT-shaped or (only ever as a WITH(...)'s own
+  // entry, never nested further) CREATE-shaped, see CteDeclaration's own
+  // comment.
+  private generateCteSql(cte: CteDeclaration, systemContext: Record<string, unknown>, schema: AliasSchema | undefined, params: unknown[]): string {
+    const body =
+      cte.body.kind === "create"
+        ? this.generateCreateBody(cte.body, systemContext, schema, params, true)
+        : cte.body.kind === "delete"
+          ? this.generateDeleteBody(cte.body, systemContext, schema, params, true)
+          : this.generateSelectBody(cte.body, systemContext, schema, params, true)
+    return `${this.quoteIdent(cte.name)} AS (${body})`
   }
 
   private generateUpdate(chunk: UpdateChunkAst, systemContext: Record<string, unknown>): { sql: string; params: unknown[] } {
@@ -1111,8 +1633,24 @@ class CodeGenerationV2 {
     return { sql, params }
   }
 
-  private generateDelete(chunk: DeleteChunkAst, systemContext: Record<string, unknown>): { sql: string; params: unknown[] } {
+  private generateDelete(chunk: DeleteChunkAst, systemContext: Record<string, unknown>, schema?: AliasSchema): { sql: string; params: unknown[] } {
     const params: unknown[] = []
+    const body = this.generateDeleteBody(chunk, systemContext, schema, params, false)
+    if (chunk.ctes.length === 0) {
+      return { sql: body, params }
+    }
+    const cteSql = chunk.ctes.map((cte) => this.generateCteSql(cte, systemContext, schema, params)).join(", ")
+    return { sql: `WITH ${cteSql} ${body}`, params }
+  }
+
+  // "isCte" controls RETURNING's own output labeling, same as
+  // generateSelectBody/generateCreateBody's own "isCte" - bare column
+  // names for a cascade-delete CTE's own RETURNING, alias-prefixed
+  // "alias.column" for a real top-level result.
+  private generateDeleteBody(chunk: DeleteChunkAst, systemContext: Record<string, unknown>, schema: AliasSchema | undefined, params: unknown[], isCte: boolean): string {
+    const aliasOrder = [chunk.delete.alias, ...chunk.using.map((entry) => entry.alias)]
+    const aliases = new Set(aliasOrder)
+
     const conditionSql = chunk.condition
       .map((term) => this.generateConditionTerm(term, chunk.variables, systemContext, params))
       .filter((text): text is string => typeof text === "string")
@@ -1121,8 +1659,22 @@ class CodeGenerationV2 {
     if (conditionSql.length === 0) {
       throw new Error(`CodeGeneration: DELETE's CONDITION(...) resolved to nothing - refusing to run an unconditional DELETE`)
     }
-    const sql = `DELETE FROM ${this.quoteIdent(chunk.delete.table)} AS ${this.quoteIdent(chunk.delete.alias)} WHERE ${conditionSql.join(" AND ")}`
-    return { sql, params }
+
+    let sql = `DELETE FROM ${this.quoteIdent(chunk.delete.table)} AS ${this.quoteIdent(chunk.delete.alias)}`
+    if (chunk.using.length > 0) {
+      const usingSql = chunk.using
+        .map((entry) => `${this.quoteQualifiedIdent(entry.table)} AS ${this.quoteIdent(entry.alias)}`)
+        .join(", ")
+      sql += ` USING ${usingSql}`
+    }
+    sql += ` WHERE ${conditionSql.join(" AND ")}`
+
+    if (chunk.returning) {
+      const returningEntries = this.resolveSelect(chunk.returning, aliases, chunk.variables, systemContext)
+      sql += ` RETURNING ${this.renderSelectEntries(returningEntries, aliasOrder, aliases, chunk.variables, systemContext, schema, isCte)}`
+    }
+
+    return sql
   }
 
   // One query per alias the chunk declared (FROM first, then each
@@ -1251,23 +1803,25 @@ class CodeGenerationV2 {
     aliases: Set<string>,
     variables: Map<string, VariableDeclaration>,
     systemContext: Record<string, unknown>,
-    schema?: AliasSchema
+    schema: AliasSchema | undefined,
+    isCte: boolean
   ): string {
     const rendered: string[] = []
     for (const entry of entries) {
       if (entry.kind === "wildcard") {
         for (const alias of aliasOrder) {
-          rendered.push(...this.expandWildcardAlias(alias, schema))
+          rendered.push(...this.expandWildcardAlias(alias, schema, isCte))
         }
       } else if (entry.kind === "aliasWildcard") {
-        rendered.push(...this.expandWildcardAlias(entry.alias, schema))
+        rendered.push(...this.expandWildcardAlias(entry.alias, schema, isCte))
       } else if (entry.kind === "count") {
         rendered.push(`COUNT(*) AS ${this.quoteIdent(entry.output)}`)
       } else if (entry.kind === "countDistinct") {
         const ref = this.resolveCountDistinctTarget(entry.target, aliases, variables, systemContext)
         rendered.push(`COUNT(DISTINCT ${this.quoteIdent(ref.alias)}.${this.quoteIdent(ref.column)}) AS ${this.quoteIdent(entry.output)}`)
       } else {
-        rendered.push(`${this.quoteIdent(entry.ref.alias)}.${this.quoteIdent(entry.ref.column)} AS ${this.quoteOutputLabel(entry.ref.alias, entry.output)}`)
+        const outputLabel = isCte ? this.quoteIdent(entry.output) : this.quoteOutputLabel(entry.ref.alias, entry.output)
+        rendered.push(`${this.quoteIdent(entry.ref.alias)}.${this.quoteIdent(entry.ref.column)} AS ${outputLabel}`)
       }
     }
     return rendered.join(", ")
@@ -1289,12 +1843,12 @@ class CodeGenerationV2 {
     return ParserV2.parseAdHocColumnRef(raw, aliases, `COUNT(DISTINCT {{${target.name}}})`)
   }
 
-  private expandWildcardAlias(alias: string, schema?: AliasSchema): string[] {
+  private expandWildcardAlias(alias: string, schema: AliasSchema | undefined, isCte: boolean): string[] {
     const columns = schema?.[alias]
     if (!columns) {
       throw new Error(`CodeGeneration: SELECT uses "${alias}.*" (or a bare "*") but no schema was provided for alias "${alias}" - pass "schema" to compile()`)
     }
-    return columns.map((column) => `${this.quoteIdent(alias)}.${this.quoteIdent(column)} AS ${this.quoteOutputLabel(alias, column)}`)
+    return columns.map((column) => `${this.quoteIdent(alias)}.${this.quoteIdent(column)} AS ${isCte ? this.quoteIdent(column) : this.quoteOutputLabel(alias, column)}`)
   }
 
   // A required (no "_") dynamic term's value is never silently skipped
@@ -1338,6 +1892,14 @@ class CodeGenerationV2 {
       }
       return rendered.length > 1 ? `(${rendered.join(" OR ")})` : rendered[0]
     }
+    if (term.kind === "isNull") {
+      const operand = this.generateConditionOperand(term.operand, variables, systemContext, params)
+      return `${operand} IS ${term.negated ? "NOT " : ""}NULL`
+    }
+    if (term.kind === "notExists") {
+      const sub = this.generateExistsSubqueryBody(term.subquery, systemContext, params)
+      return `NOT EXISTS (${sub})`
+    }
     const left = this.generateConditionOperand(term.left, variables, systemContext, params)
     const right = this.generateConditionOperand(term.right, variables, systemContext, params)
     if (term.kind === "in") {
@@ -1365,6 +1927,18 @@ class CodeGenerationV2 {
       params.push(operand.value)
       return `$${params.length}`
     }
+    if (operand.kind === "boolean") {
+      params.push(operand.value)
+      return `$${params.length}`
+    }
+    if (operand.kind === "generatedUuid") {
+      // Nothing to bind - Postgres generates the value itself, once per
+      // row, at execution time.
+      return "gen_random_uuid()"
+    }
+    if (operand.kind === "currentTimestamp") {
+      return "now()"
+    }
     const raw = this.resolveVariable(operand.name, variables, systemContext)
     // Optional, no default, not sent - bind SQL NULL rather than error:
     // a comparison against NULL is a well-defined (if never-true) SQL
@@ -1373,11 +1947,48 @@ class CodeGenerationV2 {
     return `$${params.length}`
   }
 
+  // "NOT EXISTS(...)"'s own body - FROM/LOOKUP*/CONDITION only, same as
+  // generateSelectBody's own pieces, but deliberately ignores
+  // SELECT/SORTING/LIMIT/OFFSET entirely (parseFromShapedChunk still
+  // requires a SELECT(...) to parse, but an existence check only ever
+  // cares whether any row matches, never which columns or how many -
+  // "SELECT 1" is standard practice for exactly this reason, and avoids
+  // needing a "schema" here just to maybe expand a wildcard nobody
+  // will look at).
+  private generateExistsSubqueryBody(chunk: SelectChunkAst, systemContext: Record<string, unknown>, params: unknown[]): string {
+    let sql = `SELECT 1 FROM ${this.quoteQualifiedIdent(chunk.from.table)} AS ${this.quoteIdent(chunk.from.alias)}`
+    for (const lookup of chunk.lookups) {
+      sql += ` ${lookup.joinType} JOIN ${this.quoteQualifiedIdent(lookup.toTable)} AS ${this.quoteIdent(lookup.alias)} ON ${this.quoteIdent(lookup.anchor.alias)}.${this.quoteIdent(lookup.anchor.column)} = ${this.quoteIdent(lookup.alias)}.${this.quoteIdent(lookup.toColumn)}`
+    }
+    const conditionSql = chunk.condition
+      .map((term) => this.generateConditionTerm(term, chunk.variables, systemContext, params))
+      .filter((text): text is string => typeof text === "string")
+    if (conditionSql.length > 0) {
+      sql += ` WHERE ${conditionSql.join(" AND ")}`
+    }
+    return sql
+  }
+
   private quoteIdent(name: string): string {
     if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name)) {
       throw new Error(`CodeGeneration: invalid identifier "${name}"`)
     }
     return `"${name}"`
+  }
+
+  // Only FROM's own table name may carry one "schema.table" dot (see
+  // parseFrom) - every other identifier in this grammar stays a single
+  // bare word via quoteIdent above. A bare word still goes through here
+  // unchanged; a dotted one is split and each half quoted separately
+  // ("information_schema"."tables"), never as one quoted blob
+  // ("information_schema.tables"), which Postgres would treat as a
+  // single (nonexistent) identifier rather than a schema-qualified one.
+  private quoteQualifiedIdent(name: string): string {
+    const parts = name.split(".")
+    if (parts.length > 2) {
+      throw new Error(`CodeGeneration: invalid identifier "${name}"`)
+    }
+    return parts.map((part) => this.quoteIdent(part)).join(".")
   }
 
   private quoteOutputLabel(alias: string, output: string): string {
@@ -1439,4 +2050,77 @@ export class CompilerV2 {
       return { valid: false, error: error instanceof Error ? error.message : String(error) }
     }
   }
+}
+
+// Alias -> real table name for a pipeline's own OUTER statement only -
+// deliberately does NOT descend into any WITH(...) CTE's own FROM/
+// LOOKUP*/USING aliases, since those are that CTE's own private working
+// names, not part of what the statement itself returns (a "*"/"alias.*"
+// wildcard can only ever appear in the outer SELECT/RETURNING, never
+// inside a CTE body the same way - see generateSelectBody's own "isCte"
+// handling, which renders CTE output bare instead of alias-prefixed).
+// table-metadata.ts's getChunkAliasSchema/getChunkAliasOrder use this
+// (replacing an earlier, independent regex scan that predated WITH/
+// USING/LOOKUPL,R,F and silently matched the wrong clause once a CTE's
+// own FROM came before the real one in the source text) to know which
+// real tables' columns a wildcard needs to expand against, without
+// exposing ParserV2 or the AST shape itself outside this module.
+export function extractPipelineAliasTables(pipeline: string): Map<string, string> {
+  const ast = new ParserV2().parse(pipeline)
+  const aliasToTable = new Map<string, string>()
+  if (ast.kind === "select" || ast.kind === "columns") {
+    aliasToTable.set(ast.from.alias, ast.from.table)
+    for (const lookup of ast.lookups) {
+      aliasToTable.set(lookup.alias, lookup.toTable)
+    }
+  } else if (ast.kind === "create") {
+    aliasToTable.set(ast.create.alias, ast.create.table)
+  } else if (ast.kind === "update") {
+    aliasToTable.set(ast.update.alias, ast.update.table)
+  } else if (ast.kind === "delete") {
+    aliasToTable.set(ast.delete.alias, ast.delete.table)
+    for (const entry of ast.using) {
+      aliasToTable.set(entry.alias, entry.table)
+    }
+  }
+  return aliasToTable
+}
+
+// Which of a pipeline's own outer aliases actually need a real column
+// list fetched for them - a bare "*" needs every alias in scope, an
+// "alias.*" needs just that one, and a chunk whose SELECT/RETURNING is
+// a "{{variable}}" (resolved later, from already-explicit readable
+// columns - see permission-guard.ts's own "permittedFields") needs
+// none, since there's no wildcard visible in the static AST to see.
+// Exists so getChunkAliasSchema only ever queries information_schema
+// for an alias genuinely being wildcard-expanded - without it, a USING/
+// FROM alias that maps to a WITH(...) CTE (not a real persisted table,
+// so information_schema has nothing for it) would fail even when
+// nothing in the query actually wildcards that alias.
+export function extractWildcardAliases(pipeline: string): Set<string> {
+  const ast = new ParserV2().parse(pipeline)
+  const selectArg =
+    ast.kind === "select" ? ast.select : ast.kind === "delete" || ast.kind === "create" ? ast.returning : undefined
+  if (!selectArg || selectArg.kind !== "static") {
+    return new Set()
+  }
+  const aliasOrder =
+    ast.kind === "select"
+      ? [ast.from.alias, ...ast.lookups.map((lookup) => lookup.alias)]
+      : ast.kind === "delete"
+        ? [ast.delete.alias, ...ast.using.map((entry) => entry.alias)]
+        : ast.kind === "create"
+          ? [ast.create.alias]
+          : []
+  const wildcardAliases = new Set<string>()
+  for (const entry of selectArg.entries) {
+    if (entry.kind === "wildcard") {
+      for (const alias of aliasOrder) {
+        wildcardAliases.add(alias)
+      }
+    } else if (entry.kind === "aliasWildcard") {
+      wildcardAliases.add(entry.alias)
+    }
+  }
+  return wildcardAliases
 }

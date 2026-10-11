@@ -346,6 +346,774 @@ COLUMNS(columnName, dataType)
   ],
 }
 
+// A plain, in-repo snapshot of the real "table-access" chunk as
+// orchestration-backend currently serves it (pulled straight from
+// GET /backend-chunks on 2026-10-11) - same sandbox pattern as the
+// chunks above. Generic buildFundamentalQueries template output
+// verbatim, same as "user": every column a flat "TEXT"+"client" field,
+// "create" requires all of them, "update" requires none but "id".
+export const STATIC_TABLE_ACCESS_CHUNK: ResourceDefinition = {
+  id: "table-access",
+  version: 1,
+  tableType: "fundamental",
+  metadata: {
+    alias: "TA",
+    table: "TableAccess",
+    canCreate: null,
+    canDelete: null,
+    columns: [
+      { column: "id", keyType: "primary", dataType: "uuid", canRead: null, canUpdate: null },
+      {
+        column: "roleAssignmentId",
+        keyType: "foreign",
+        dataType: "uuid",
+        canRead: null,
+        canUpdate: null,
+        backendChunkReference: "role-assignment",
+        backendChunkReferenceField: "id",
+      },
+      { column: "tableName", keyType: "none", dataType: "text", canRead: null, canUpdate: null },
+      { column: "canCreate", keyType: "none", dataType: "boolean", canRead: null, canUpdate: null },
+      { column: "canDelete", keyType: "none", dataType: "boolean", canRead: null, canUpdate: null },
+      { column: "createdAt", keyType: "none", dataType: "timestamp with time zone", canRead: null, canUpdate: null, ignoreInCreate: true, ignoreInUpdate: true },
+      { column: "updatedAt", keyType: "none", dataType: "timestamp with time zone", canRead: null, canUpdate: null, ignoreInCreate: true, ignoreInUpdate: true },
+    ],
+  },
+  queries: [
+    {
+      requestName: "get",
+      queryType: "default",
+      inputType: {
+        fields: { type: "FIELD_LIST", variable: "permittedFields", source: "system" },
+        systemCondition: { type: "CONDITION", variable: "_systemCondition", source: "system" },
+        clientConditions: { type: "CONDITION", variable: "_clientConditions", source: "client" },
+        sortBy: { type: "SORTING_LIST", variable: "_sortBy", source: "client" },
+        limit: { type: "INTEGER", variable: "_limit", source: "client", default: 10 },
+        page: { type: "INTEGER", variable: "_offset", source: "client", default: 1 },
+      },
+      pipeline: [
+        `
+VARIABLES(
+  permittedFields,
+  _systemCondition,
+  _clientConditions,
+  _sortBy = "TA.id:asc",
+  _limit = 10,
+  _offset = 0
+),
+FROM(TableAccess AS TA),
+SELECT({{permittedFields}}),
+CONDITION(
+  {{_systemCondition}} AND
+  {{_clientConditions}}
+),
+SORTING({{_sortBy}}),
+LIMIT({{_limit}}),
+OFFSET({{_offset}})
+`,
+        `
+VARIABLES(
+  _systemCondition,
+  _clientConditions
+),
+FROM(TableAccess AS TA),
+SELECT(COUNT(*)),
+CONDITION(
+  {{_systemCondition}} AND
+  {{_clientConditions}}
+)
+`,
+      ],
+    },
+    {
+      requestName: "create",
+      queryType: "default",
+      inputType: {
+        id: { type: "TEXT", variable: "id", source: "client", required: true },
+        roleAssignmentId: { type: "TEXT", variable: "roleAssignmentId", source: "client", required: true },
+        tableName: { type: "TEXT", variable: "tableName", source: "client", required: true },
+        canCreate: { type: "TEXT", variable: "canCreate", source: "client", required: true },
+        canDelete: { type: "TEXT", variable: "canDelete", source: "client", required: true },
+        createdAt: { type: "TEXT", variable: "createdAt", source: "client", required: true, actionBeforeSetValue: "SET_SYSTEM_CURRENT_TIMESTAMPZ" },
+        updatedAt: { type: "TEXT", variable: "updatedAt", source: "client", required: true, actionBeforeSetValue: "SET_SYSTEM_CURRENT_TIMESTAMPZ" },
+      },
+      pipeline: [
+        `
+VARIABLES(
+  id,
+  roleAssignmentId,
+  tableName,
+  canCreate,
+  canDelete,
+  createdAt,
+  updatedAt
+),
+CREATE(TableAccess AS TA),
+VALUES(
+  TA.id = {{id}},
+  TA.roleAssignmentId = {{roleAssignmentId}},
+  TA.tableName = {{tableName}},
+  TA.canCreate = {{canCreate}},
+  TA.canDelete = {{canDelete}},
+  TA.createdAt = {{createdAt}},
+  TA.updatedAt = {{updatedAt}}
+)
+`,
+      ],
+    },
+    {
+      requestName: "update",
+      queryType: "default",
+      inputType: {
+        systemCondition: { type: "CONDITION", variable: "_systemCondition", source: "system" },
+        clientConditions: { type: "CONDITION", variable: "_clientConditions", source: "client" },
+        id: { type: "TEXT", variable: "id", source: "client", required: true },
+        roleAssignmentId: { type: "TEXT", variable: "_roleAssignmentId", source: "client" },
+        tableName: { type: "TEXT", variable: "_tableName", source: "client" },
+        canCreate: { type: "TEXT", variable: "_canCreate", source: "client" },
+        canDelete: { type: "TEXT", variable: "_canDelete", source: "client" },
+        createdAt: { type: "TEXT", variable: "_createdAt", source: "client", actionBeforeSetValue: "SET_SYSTEM_CURRENT_TIMESTAMPZ" },
+        updatedAt: { type: "TEXT", variable: "_updatedAt", source: "client", actionBeforeSetValue: "DROP_USER_VALUE" },
+      },
+      pipeline: [
+        `
+VARIABLES(
+  _systemCondition,
+  _clientConditions,
+  _roleAssignmentId,
+  _tableName,
+  _canCreate,
+  _canDelete,
+  _createdAt,
+  _updatedAt,
+  id
+),
+UPDATE(TableAccess AS TA),
+VALUES(
+  TA.roleAssignmentId = {{_roleAssignmentId}},
+  TA.tableName = {{_tableName}},
+  TA.canCreate = {{_canCreate}},
+  TA.canDelete = {{_canDelete}},
+  TA.createdAt = {{_createdAt}},
+  TA.updatedAt = {{_updatedAt}}
+),
+CONDITION(
+  TA.id = {{id}} AND
+  {{_systemCondition}} AND
+  {{_clientConditions}}
+)
+`,
+      ],
+    },
+    {
+      requestName: "delete",
+      queryType: "default",
+      inputType: {
+        id: { type: "TEXT_LIST", variable: "id", source: "client", required: true },
+      },
+      pipeline: [
+        `
+VARIABLES(
+  id
+),
+DELETE(TableAccess AS TA),
+CONDITION(TA.id IN {{id}})
+`,
+      ],
+    },
+    {
+      requestName: "distinct-values",
+      queryType: "default",
+      inputType: {
+        field: { type: "FIELD", variable: "_uniqueField", source: "client" },
+        uniqueSort: { type: "SORTING", variable: "_uniqueSort", source: "system" },
+        systemCondition: { type: "CONDITION", variable: "_systemCondition", source: "system" },
+        clientConditions: { type: "CONDITION", variable: "_clientConditions", source: "client" },
+        limit: { type: "INTEGER", variable: "_limit", source: "client", default: 10 },
+        page: { type: "INTEGER", variable: "_offset", source: "client", default: 1 },
+      },
+      pipeline: [
+        `
+VARIABLES(
+  _uniqueField,
+  _uniqueSort,
+  _systemCondition,
+  _clientConditions,
+  _limit = 10,
+  _offset = 0
+),
+FROM(TableAccess AS TA),
+SELECT(DISTINCT {{_uniqueField}}),
+CONDITION(
+  {{_systemCondition}} AND
+  {{_clientConditions}}
+),
+SORTING({{_uniqueSort}}),
+LIMIT({{_limit}}),
+OFFSET({{_offset}})
+`,
+        `
+VARIABLES(
+  _uniqueField,
+  _systemCondition,
+  _clientConditions
+),
+FROM(TableAccess AS TA),
+SELECT(COUNT(DISTINCT {{_uniqueField}})),
+CONDITION(
+  {{_systemCondition}} AND
+  {{_clientConditions}}
+)
+`,
+      ],
+    },
+    {
+      requestName: "meta",
+      queryType: "derived",
+      inputType: {
+        systemCondition: { type: "CONDITION", variable: "_systemCondition", source: "system" },
+        clientConditions: { type: "CONDITION", variable: "_clientConditions", source: "client" },
+        roleAssignmentId: { type: "TEXT", variable: "roleAssignmentId", source: "client", required: true },
+      },
+pipeline: [
+ `WITH(
+  db_tables AS (
+    FROM(information_schema.tables AS T),
+    SELECT(T.table_name AS tableName),
+    CONDITION(
+      T.table_schema = 'public' AND
+      T.table_type = 'BASE TABLE'
+    )
+  ),
+  stale_table_access AS (
+    FROM(TableAccess AS A),
+    LOOKUPL(A.tableName = db_tables.tableName) AS D,
+    SELECT(A.id),
+    CONDITION(D.tableName IS NULL)
+  ),
+  deleted_field_access AS (
+    DELETE(FieldAccess AS FA),
+    USING(stale_table_access AS STA),
+    CONDITION(FA.tableAccessId = STA.id),
+    RETURNING(FA.id)
+  ),
+  deleted_permission_condition AS (
+    DELETE(PermissionCondition AS PC),
+    USING(stale_table_access AS STA),
+    CONDITION(PC.tableAccessId = STA.id),
+    RETURNING(PC.id)
+  )
+),
+DELETE(TableAccess AS TA),
+USING(stale_table_access AS STA),
+CONDITION(TA.id = STA.id)
+`,
+`VARIABLES(
+  roleAssignmentId
+),
+WITH(
+  new_table_access AS (
+    CREATE(TableAccess AS TA),
+    FROM(information_schema.tables AS T),
+    VALUES(
+      TA.id = UUID(),
+      TA.roleAssignmentId = {{roleAssignmentId}},
+      TA.tableName = T.table_name,
+      TA.canCreate = FALSE,
+      TA.canDelete = FALSE,
+      TA.createdAt = NOW(),
+      TA.updatedAt = NOW()
+    ),
+    CONDITION(
+      T.table_schema = 'public' AND
+      T.table_type = 'BASE TABLE' AND
+      NOT EXISTS(
+        FROM(TableAccess AS TA2),
+        CONDITION(
+          TA2.tableName = T.table_name AND
+          TA2.roleAssignmentId = {{roleAssignmentId}}
+        )
+      )
+    ),
+    RETURNING(TA.id, TA.tableName)
+  )
+),
+CREATE(FieldAccess AS FA),
+FROM(new_table_access AS NTA),
+LOOKUP(NTA.tableName = information_schema.columns.table_name) AS C,
+VALUES(
+  FA.id = UUID(),
+  FA.tableAccessId = NTA.id,
+  FA.fieldName = C.column_name,
+  FA.canRead = FALSE,
+  FA.canWrite = FALSE,
+  FA.createdAt = NOW(),
+  FA.updatedAt = NOW()
+),
+CONDITION(
+  C.table_schema = 'public'
+)
+`
+],
+    },
+
+  ],
+}
+
+// A plain, in-repo snapshot of the real "field-access" chunk as
+// orchestration-backend currently serves it (pulled straight from
+// GET /backend-chunks on 2026-10-11) - same sandbox pattern as the
+// chunks above.
+export const STATIC_FIELD_ACCESS_CHUNK: ResourceDefinition = {
+  id: "field-access",
+  version: 1,
+  tableType: "fundamental",
+  metadata: {
+    alias: "FA",
+    table: "FieldAccess",
+    canCreate: null,
+    canDelete: null,
+    columns: [
+      { column: "id", keyType: "primary", dataType: "uuid", canRead: null, canUpdate: null },
+      {
+        column: "tableAccessId",
+        keyType: "foreign",
+        dataType: "uuid",
+        canRead: null,
+        canUpdate: null,
+        backendChunkReference: "table-access",
+        backendChunkReferenceField: "id",
+      },
+      { column: "fieldName", keyType: "none", dataType: "text", canRead: null, canUpdate: null },
+      { column: "canRead", keyType: "none", dataType: "boolean", canRead: null, canUpdate: null },
+      { column: "canWrite", keyType: "none", dataType: "boolean", canRead: null, canUpdate: null },
+      { column: "createdAt", keyType: "none", dataType: "timestamp with time zone", canRead: null, canUpdate: null, ignoreInCreate: true, ignoreInUpdate: true },
+      { column: "updatedAt", keyType: "none", dataType: "timestamp with time zone", canRead: null, canUpdate: null, ignoreInCreate: true, ignoreInUpdate: true },
+    ],
+  },
+  queries: [
+    {
+      requestName: "get",
+      queryType: "default",
+      inputType: {
+        fields: { type: "FIELD_LIST", variable: "permittedFields", source: "system" },
+        systemCondition: { type: "CONDITION", variable: "_systemCondition", source: "system" },
+        clientConditions: { type: "CONDITION", variable: "_clientConditions", source: "client" },
+        sortBy: { type: "SORTING_LIST", variable: "_sortBy", source: "client" },
+        limit: { type: "INTEGER", variable: "_limit", source: "client", default: 10 },
+        page: { type: "INTEGER", variable: "_offset", source: "client", default: 1 },
+      },
+      pipeline: [
+        `
+VARIABLES(
+  permittedFields,
+  _systemCondition,
+  _clientConditions,
+  _sortBy = "FA.id:asc",
+  _limit = 10,
+  _offset = 0
+),
+FROM(FieldAccess AS FA),
+SELECT({{permittedFields}}),
+CONDITION(
+  {{_systemCondition}} AND
+  {{_clientConditions}}
+),
+SORTING({{_sortBy}}),
+LIMIT({{_limit}}),
+OFFSET({{_offset}})
+`,
+        `
+VARIABLES(
+  _systemCondition,
+  _clientConditions
+),
+FROM(FieldAccess AS FA),
+SELECT(COUNT(*)),
+CONDITION(
+  {{_systemCondition}} AND
+  {{_clientConditions}}
+)
+`,
+      ],
+    },
+    {
+      requestName: "create",
+      queryType: "default",
+      inputType: {
+        id: { type: "TEXT", variable: "id", source: "client", required: true },
+        tableAccessId: { type: "TEXT", variable: "tableAccessId", source: "client", required: true },
+        fieldName: { type: "TEXT", variable: "fieldName", source: "client", required: true },
+        canRead: { type: "TEXT", variable: "canRead", source: "client", required: true },
+        canWrite: { type: "TEXT", variable: "canWrite", source: "client", required: true },
+        createdAt: { type: "TEXT", variable: "createdAt", source: "client", required: true, actionBeforeSetValue: "SET_SYSTEM_CURRENT_TIMESTAMPZ" },
+        updatedAt: { type: "TEXT", variable: "updatedAt", source: "client", required: true, actionBeforeSetValue: "SET_SYSTEM_CURRENT_TIMESTAMPZ" },
+      },
+      pipeline: [
+        `
+VARIABLES(
+  id,
+  tableAccessId,
+  fieldName,
+  canRead,
+  canWrite,
+  createdAt,
+  updatedAt
+),
+CREATE(FieldAccess AS FA),
+VALUES(
+  FA.id = {{id}},
+  FA.tableAccessId = {{tableAccessId}},
+  FA.fieldName = {{fieldName}},
+  FA.canRead = {{canRead}},
+  FA.canWrite = {{canWrite}},
+  FA.createdAt = {{createdAt}},
+  FA.updatedAt = {{updatedAt}}
+)
+`,
+      ],
+    },
+    {
+      requestName: "update",
+      queryType: "default",
+      inputType: {
+        systemCondition: { type: "CONDITION", variable: "_systemCondition", source: "system" },
+        clientConditions: { type: "CONDITION", variable: "_clientConditions", source: "client" },
+        id: { type: "TEXT", variable: "id", source: "client", required: true },
+        tableAccessId: { type: "TEXT", variable: "_tableAccessId", source: "client" },
+        fieldName: { type: "TEXT", variable: "_fieldName", source: "client" },
+        canRead: { type: "TEXT", variable: "_canRead", source: "client" },
+        canWrite: { type: "TEXT", variable: "_canWrite", source: "client" },
+        createdAt: { type: "TEXT", variable: "_createdAt", source: "client", actionBeforeSetValue: "SET_SYSTEM_CURRENT_TIMESTAMPZ" },
+        updatedAt: { type: "TEXT", variable: "_updatedAt", source: "client", actionBeforeSetValue: "DROP_USER_VALUE" },
+      },
+      pipeline: [
+        `
+VARIABLES(
+  _systemCondition,
+  _clientConditions,
+  _tableAccessId,
+  _fieldName,
+  _canRead,
+  _canWrite,
+  _createdAt,
+  _updatedAt,
+  id
+),
+UPDATE(FieldAccess AS FA),
+VALUES(
+  FA.tableAccessId = {{_tableAccessId}},
+  FA.fieldName = {{_fieldName}},
+  FA.canRead = {{_canRead}},
+  FA.canWrite = {{_canWrite}},
+  FA.createdAt = {{_createdAt}},
+  FA.updatedAt = {{_updatedAt}}
+),
+CONDITION(
+  FA.id = {{id}} AND
+  {{_systemCondition}} AND
+  {{_clientConditions}}
+)
+`,
+      ],
+    },
+    {
+      requestName: "delete",
+      queryType: "default",
+      inputType: {
+        id: { type: "TEXT_LIST", variable: "id", source: "client", required: true },
+      },
+      pipeline: [
+        `
+VARIABLES(
+  id
+),
+DELETE(FieldAccess AS FA),
+CONDITION(FA.id IN {{id}})
+`,
+      ],
+    },
+    {
+      requestName: "distinct-values",
+      queryType: "default",
+      inputType: {
+        field: { type: "FIELD", variable: "_uniqueField", source: "client" },
+        uniqueSort: { type: "SORTING", variable: "_uniqueSort", source: "system" },
+        systemCondition: { type: "CONDITION", variable: "_systemCondition", source: "system" },
+        clientConditions: { type: "CONDITION", variable: "_clientConditions", source: "client" },
+        limit: { type: "INTEGER", variable: "_limit", source: "client", default: 10 },
+        page: { type: "INTEGER", variable: "_offset", source: "client", default: 1 },
+      },
+      pipeline: [
+        `
+VARIABLES(
+  _uniqueField,
+  _uniqueSort,
+  _systemCondition,
+  _clientConditions,
+  _limit = 10,
+  _offset = 0
+),
+FROM(FieldAccess AS FA),
+SELECT(DISTINCT {{_uniqueField}}),
+CONDITION(
+  {{_systemCondition}} AND
+  {{_clientConditions}}
+),
+SORTING({{_uniqueSort}}),
+LIMIT({{_limit}}),
+OFFSET({{_offset}})
+`,
+        `
+VARIABLES(
+  _uniqueField,
+  _systemCondition,
+  _clientConditions
+),
+FROM(FieldAccess AS FA),
+SELECT(COUNT(DISTINCT {{_uniqueField}})),
+CONDITION(
+  {{_systemCondition}} AND
+  {{_clientConditions}}
+)
+`,
+      ],
+    },
+    {
+      requestName: "meta",
+      queryType: "derived",
+      pipeline: [
+        `
+FROM(FieldAccess AS FA),
+COLUMNS(columnName, dataType)
+`,
+      ],
+    },
+    
+  ],
+}
+
+// A plain, in-repo snapshot of the real "permission-condition" chunk as
+// orchestration-backend currently serves it (pulled straight from
+// GET /backend-chunks on 2026-10-11) - same sandbox pattern as the
+// chunks above.
+export const STATIC_PERMISSION_CONDITION_CHUNK: ResourceDefinition = {
+  id: "permission-condition",
+  version: 1,
+  tableType: "fundamental",
+  metadata: {
+    alias: "PC",
+    table: "PermissionCondition",
+    canCreate: null,
+    canDelete: null,
+    columns: [
+      { column: "id", keyType: "primary", dataType: "uuid", canRead: null, canUpdate: null },
+      {
+        column: "tableAccessId",
+        keyType: "foreign",
+        dataType: "uuid",
+        canRead: null,
+        canUpdate: null,
+        backendChunkReference: "table-access",
+        backendChunkReferenceField: "id",
+      },
+      { column: "filterField", keyType: "none", dataType: "text", canRead: null, canUpdate: null },
+      { column: "filterValue", keyType: "none", dataType: "text", canRead: null, canUpdate: null },
+      { column: "createdAt", keyType: "none", dataType: "timestamp with time zone", canRead: null, canUpdate: null, ignoreInCreate: true, ignoreInUpdate: true },
+    ],
+  },
+  queries: [
+    {
+      requestName: "get",
+      queryType: "default",
+      inputType: {
+        fields: { type: "FIELD_LIST", variable: "permittedFields", source: "system" },
+        systemCondition: { type: "CONDITION", variable: "_systemCondition", source: "system" },
+        clientConditions: { type: "CONDITION", variable: "_clientConditions", source: "client" },
+        sortBy: { type: "SORTING_LIST", variable: "_sortBy", source: "client" },
+        limit: { type: "INTEGER", variable: "_limit", source: "client", default: 10 },
+        page: { type: "INTEGER", variable: "_offset", source: "client", default: 1 },
+      },
+      pipeline: [
+        `
+VARIABLES(
+  permittedFields,
+  _systemCondition,
+  _clientConditions,
+  _sortBy = "PC.id:asc",
+  _limit = 10,
+  _offset = 0
+),
+FROM(PermissionCondition AS PC),
+SELECT({{permittedFields}}),
+CONDITION(
+  {{_systemCondition}} AND
+  {{_clientConditions}}
+),
+SORTING({{_sortBy}}),
+LIMIT({{_limit}}),
+OFFSET({{_offset}})
+`,
+        `
+VARIABLES(
+  _systemCondition,
+  _clientConditions
+),
+FROM(PermissionCondition AS PC),
+SELECT(COUNT(*)),
+CONDITION(
+  {{_systemCondition}} AND
+  {{_clientConditions}}
+)
+`,
+      ],
+    },
+    {
+      requestName: "create",
+      queryType: "default",
+      inputType: {
+        id: { type: "TEXT", variable: "id", source: "client", required: true },
+        tableAccessId: { type: "TEXT", variable: "tableAccessId", source: "client", required: true },
+        filterField: { type: "TEXT", variable: "filterField", source: "client", required: true },
+        filterValue: { type: "TEXT", variable: "filterValue", source: "client", required: true },
+        createdAt: { type: "TEXT", variable: "createdAt", source: "client", required: true, actionBeforeSetValue: "SET_SYSTEM_CURRENT_TIMESTAMPZ" },
+      },
+      pipeline: [
+        `
+VARIABLES(
+  id,
+  tableAccessId,
+  filterField,
+  filterValue,
+  createdAt
+),
+CREATE(PermissionCondition AS PC),
+VALUES(
+  PC.id = {{id}},
+  PC.tableAccessId = {{tableAccessId}},
+  PC.filterField = {{filterField}},
+  PC.filterValue = {{filterValue}},
+  PC.createdAt = {{createdAt}}
+)
+`,
+      ],
+    },
+    {
+      requestName: "update",
+      queryType: "default",
+      inputType: {
+        systemCondition: { type: "CONDITION", variable: "_systemCondition", source: "system" },
+        clientConditions: { type: "CONDITION", variable: "_clientConditions", source: "client" },
+        id: { type: "TEXT", variable: "id", source: "client", required: true },
+        tableAccessId: { type: "TEXT", variable: "_tableAccessId", source: "client" },
+        filterField: { type: "TEXT", variable: "_filterField", source: "client" },
+        filterValue: { type: "TEXT", variable: "_filterValue", source: "client" },
+        createdAt: { type: "TEXT", variable: "_createdAt", source: "client", actionBeforeSetValue: "SET_SYSTEM_CURRENT_TIMESTAMPZ" },
+      },
+      pipeline: [
+        `
+VARIABLES(
+  _systemCondition,
+  _clientConditions,
+  _tableAccessId,
+  _filterField,
+  _filterValue,
+  _createdAt,
+  id
+),
+UPDATE(PermissionCondition AS PC),
+VALUES(
+  PC.tableAccessId = {{_tableAccessId}},
+  PC.filterField = {{_filterField}},
+  PC.filterValue = {{_filterValue}},
+  PC.createdAt = {{_createdAt}}
+),
+CONDITION(
+  PC.id = {{id}} AND
+  {{_systemCondition}} AND
+  {{_clientConditions}}
+)
+`,
+      ],
+    },
+    {
+      requestName: "delete",
+      queryType: "default",
+      inputType: {
+        id: { type: "TEXT_LIST", variable: "id", source: "client", required: true },
+      },
+      pipeline: [
+        `
+VARIABLES(
+  id
+),
+DELETE(PermissionCondition AS PC),
+CONDITION(PC.id IN {{id}})
+`,
+      ],
+    },
+    {
+      requestName: "distinct-values",
+      queryType: "default",
+      inputType: {
+        field: { type: "FIELD", variable: "_uniqueField", source: "client" },
+        uniqueSort: { type: "SORTING", variable: "_uniqueSort", source: "system" },
+        systemCondition: { type: "CONDITION", variable: "_systemCondition", source: "system" },
+        clientConditions: { type: "CONDITION", variable: "_clientConditions", source: "client" },
+        limit: { type: "INTEGER", variable: "_limit", source: "client", default: 10 },
+        page: { type: "INTEGER", variable: "_offset", source: "client", default: 1 },
+      },
+      pipeline: [
+        `
+VARIABLES(
+  _uniqueField,
+  _uniqueSort,
+  _systemCondition,
+  _clientConditions,
+  _limit = 10,
+  _offset = 0
+),
+FROM(PermissionCondition AS PC),
+SELECT(DISTINCT {{_uniqueField}}),
+CONDITION(
+  {{_systemCondition}} AND
+  {{_clientConditions}}
+),
+SORTING({{_uniqueSort}}),
+LIMIT({{_limit}}),
+OFFSET({{_offset}})
+`,
+        `
+VARIABLES(
+  _uniqueField,
+  _systemCondition,
+  _clientConditions
+),
+FROM(PermissionCondition AS PC),
+SELECT(COUNT(DISTINCT {{_uniqueField}})),
+CONDITION(
+  {{_systemCondition}} AND
+  {{_clientConditions}}
+)
+`,
+      ],
+    },
+    {
+      requestName: "meta",
+      queryType: "derived",
+      pipeline: [
+        `
+FROM(PermissionCondition AS PC),
+COLUMNS(columnName, dataType)
+`,
+      ],
+    },
+  ],
+}
+
 export const STATIC_CHUNKS: Record<string, ResourceDefinition> = {
   [STATIC_USER_CHUNK.id]: STATIC_USER_CHUNK,
+  [STATIC_TABLE_ACCESS_CHUNK.id]: STATIC_TABLE_ACCESS_CHUNK,
+  [STATIC_FIELD_ACCESS_CHUNK.id]: STATIC_FIELD_ACCESS_CHUNK,
+  [STATIC_PERMISSION_CONDITION_CHUNK.id]: STATIC_PERMISSION_CONDITION_CHUNK,
 }

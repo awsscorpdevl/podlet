@@ -28,6 +28,9 @@ const TABLES = [
   { title: "Users", url: "/admin/dashboard/table/user" },
   { title: "Roles", url: "/admin/dashboard/table/roles" },
   { title: "Role Assignments", url: "/admin/dashboard/table/role-assignment" },
+  { title: "Table Access", url: "/admin/dashboard/table/table-access" },
+  { title: "Field Access", url: "/admin/dashboard/table/field-access" },
+  { title: "Permission Conditions", url: "/admin/dashboard/table/permission-condition" },
 ]
 
 export function AppSidebar({

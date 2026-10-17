@@ -25,12 +25,16 @@ import {
 // session. Swap for a fetched list once that page exists.
 const TABLES = [
   { title: "Students", url: "/admin/dashboard/table/students" },
-  { title: "Users", url: "/admin/dashboard/table/user" },
+]
+
+// Team/access-management-adjacent tables - moved out of the plain
+// "Tables" dashboard group since they're about who-can-access-what
+// rather than app data, same reasoning that already put "Users" here.
+const TEAM_TABLES = [
+  { title: "Users", url: "/admin/auth/access-management/user" },
   { title: "Roles", url: "/admin/dashboard/table/roles" },
-  { title: "Role Assignments", url: "/admin/dashboard/table/role-assignment" },
-  { title: "Table Access", url: "/admin/dashboard/table/table-access" },
-  { title: "Field Access", url: "/admin/dashboard/table/field-access" },
-  { title: "Permission Conditions", url: "/admin/dashboard/table/permission-condition" },
+  { title: "Role Assignments", url: "/admin/auth/access-management/role-assignment" },
+  { title: "Permission Conditions", url: "/admin/auth/access-management/permission-condition" },
 ]
 
 export function AppSidebar({
@@ -71,7 +75,7 @@ export function AppSidebar({
               url: "#",
               icon: <UsersIcon />,
               isActive: true,
-              items: [{ title: "Users", url: "/admin/auth/access-management/user" }],
+              items: TEAM_TABLES,
             },
             {
               title: "Tables",

@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
-import { useState } from "react"
+import { Suspense, useState } from "react"
 import { Loader2, LogIn } from "lucide-react"
 import { AuthFormHeader } from "@/components/auth/auth-form-header"
 import { AuthServerError } from "@/components/auth/auth-server-error"
@@ -25,6 +25,18 @@ function sanitizeRedirectTarget(raw: string | null): string {
 }
 
 export default function SigninPage() {
+  return (
+    <Suspense fallback={null}>
+      <SigninForm />
+    </Suspense>
+  )
+}
+
+// useSearchParams() (for the post-signin "rd" redirect target) needs a
+// Suspense boundary around whatever reads it, or Next.js bails out of
+// static prerendering for this page entirely - split into its own
+// component so SigninPage itself can provide that boundary.
+function SigninForm() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const [email, setEmail] = useState("")

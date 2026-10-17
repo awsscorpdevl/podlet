@@ -27,7 +27,7 @@
 // ---------------------------------------------------------------------
 // 1. TOKENIZER
 
-type TokenType = "LPAREN" | "RPAREN" | "COMMA" | "DOT" | "COLON" | "EQUALS" | "STAR" | "IDENT" | "VARIABLE" | "NUMBER" | "STRING" | "EOF"
+type TokenType = "LPAREN" | "RPAREN" | "COMMA" | "DOT" | "COLON" | "EQUALS" | "NOT_EQUALS" | "STAR" | "IDENT" | "VARIABLE" | "NUMBER" | "STRING" | "EOF"
 
 interface Token {
   type: TokenType
@@ -84,6 +84,10 @@ class TokenizerV2 {
     if (ch === "=") {
       this.pos++
       return { type: "EQUALS" }
+    }
+    if (ch === "<" && this.source[this.pos + 1] === ">") {
+      this.pos += 2
+      return { type: "NOT_EQUALS" }
     }
     if (ch === "*") {
       this.pos++
@@ -228,6 +232,11 @@ export interface ComparisonNode {
   kind: "comparison"
   left: ConditionOperand
   right: ConditionOperand
+  // "=" (the only form this grammar had until "<>" was added) or "<>" -
+  // kept as an explicit field rather than a second ConditionNode kind
+  // since the two share every other property; a dedicated "notEquals"
+  // kind would just be this same struct with one more "if" to route to.
+  operator: "=" | "<>"
 }
 
 // "left IN right" - "right" is expected to resolve to an array value
@@ -1238,7 +1247,9 @@ class ParserV2 {
     }
     const next = this.tokens[this.pos + 1]
     const nextIsOperator =
-      next?.type === "EQUALS" || (next?.type === "IDENT" && ["IN", "LIKE", "IS"].includes((next.value as string).toUpperCase()))
+      next?.type === "EQUALS" ||
+      next?.type === "NOT_EQUALS" ||
+      (next?.type === "IDENT" && ["IN", "LIKE", "IS"].includes((next.value as string).toUpperCase()))
     if (this.peek().type === "VARIABLE" && !nextIsOperator) {
       const name = this.peek().value as string
       this.pos++
@@ -1265,9 +1276,14 @@ class ParserV2 {
       this.expectKeyword("NULL", label)
       return { kind: "isNull", operand: left, negated }
     }
+    if (this.peek().type === "NOT_EQUALS") {
+      this.pos++
+      const right = this.parseConditionOperand(label, aliases)
+      return { kind: "comparison", left, right, operator: "<>" }
+    }
     this.expect("EQUALS", label)
     const right = this.parseConditionOperand(label, aliases)
-    return { kind: "comparison", left, right }
+    return { kind: "comparison", left, right, operator: "=" }
   }
 
   private parseConditionOperand(label: string, aliases: Set<string>): ConditionOperand {
@@ -1908,7 +1924,7 @@ class CodeGenerationV2 {
     if (term.kind === "like") {
       return `${left} ILIKE ${right}`
     }
-    return `${left} = ${right}`
+    return `${left} ${term.operator} ${right}`
   }
 
   private generateConditionOperand(

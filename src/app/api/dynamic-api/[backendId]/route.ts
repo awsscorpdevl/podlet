@@ -40,6 +40,26 @@ export interface ResourceQuery {
   // (same "absent, not empty" convention as inputType above).
   queryType?: string
   pipeline: string[]
+  // The coarse, whole-operation capability(ies) this query needs,
+  // declared by the query itself rather than guessed from its own
+  // "requestName" - see permission-guard.ts's own applyInputTypeGuard.
+  // A fixed, CRUD-shaped vocabulary (not an open-ended name per query),
+  // matching this file's own canCreate/canUpdate/canDelete naming:
+  // "canCreate"/"canDelete" resolve against the chunk's own canCreate/
+  // canDelete; "canRead"/"canUpdate" are reserved (this system's own
+  // read/update permissions are inherently per-field -
+  // metadata.columns[]'s own canRead/canUpdate, see
+  // ResourceColumnMetadata - so there's no coarse, whole-chunk check for
+  // either yet); "none" declares plainly that this query needs no coarse
+  // capability at all, same as omitting the field, but says so on
+  // purpose rather than by omission. Lets a new derived query (e.g. one
+  // that both creates and deletes rows) declare what it needs without
+  // the guard having to recognize its requestName. Absent entirely falls
+  // back to the guard's own old by-name defaults ("canCreate" for
+  // requestName "create", "canDelete" for requestName "delete", nothing
+  // for anything else) - every already-synced chunk's generated create/
+  // delete queries predate this field.
+  requiredCapabilities?: ("canCreate" | "canRead" | "canUpdate" | "canDelete" | "none")[]
 }
 
 // One real column's declared (not introspected) facts - "keyType"
@@ -83,6 +103,14 @@ export interface ResourceColumnMetadata {
   // "createdAt"/"updatedAt".
   ignoreInCreate?: boolean
   ignoreInUpdate?: boolean
+  // Also frontend-only, also not read by the permission guard - distinct
+  // from "canRead" (which actually controls whether the SELECT returns
+  // this column's data at all, server-side). This only tells a table/
+  // list UI not to render the column as a visible one - the value still
+  // comes back in every row, since something still needs it (e.g. a
+  // primary key used to build an update request or scope a nested
+  // table), it's just not shown as its own column.
+  ignoreInRead?: boolean
 }
 
 // Real-table facts, only meaningful for a "fundamental" resource (one
@@ -290,7 +318,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       body as Record<string, unknown>,
       session.userId,
       session.isOwner,
-      resource.metadata
+      resource.metadata,
+      query?.requiredCapabilities
     )
 
     const schema = await getChunkAliasSchema(chunk)

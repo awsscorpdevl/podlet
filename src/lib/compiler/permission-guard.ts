@@ -61,21 +61,54 @@ function resolveFieldCapability(
   return resolveCapability(override, recordEntry?.[capability], isOwner, Boolean(record))
 }
 
-// The complete, closed set of requestNames this guard understands -
-// kept internal (not part of applyInputTypeGuard's own public
-// signature), so callers (route.ts) keep passing a plain string and
-// need no change; narrowing happens inside the guard itself.
-type RequestName = "get" | "create" | "update" | "delete" | "distinct-values" | "meta"
+// A fixed, CRUD-shaped vocabulary (route.ts's own ResourceQuery.
+// requiredCapabilities) - the coarse capability(ies) a query needs,
+// normally whatever it declares itself, so a new derived query can need
+// "canCreate", "canDelete", or both, without this guard ever having to
+// recognize its requestName. Absent ENTIRELY (undefined - every already-
+// synced chunk's generated create/delete queries predate this field)
+// falls back to the old by-name defaults - requestName "create" implies
+// "canCreate", "delete" implies "canDelete", anything else implies
+// nothing (the same as declaring "none" explicitly). An EXPLICITLY empty
+// array is deliberately NOT treated the same as "undefined" here - see
+// applyInputTypeGuard's own check, which blocks it outright instead of
+// falling through to this function at all.
+function capabilitiesFor(
+  requestName: string,
+  declared: ("canCreate" | "canRead" | "canUpdate" | "canDelete" | "none")[] | undefined
+): ("canCreate" | "canRead" | "canUpdate" | "canDelete" | "none")[] {
+  if (declared !== undefined) {
+    return declared
+  }
+  if (requestName === "create") {
+    return ["canCreate"]
+  }
+  if (requestName === "delete") {
+    return ["canDelete"]
+  }
+  return []
+}
 
-function isRequestName(value: string): value is RequestName {
-  return (
-    value === "get" ||
-    value === "create" ||
-    value === "update" ||
-    value === "delete" ||
-    value === "distinct-values" ||
-    value === "meta"
-  )
+// Resolves one named capability for the current precedence rule
+// (resolveCapability's own comment). Only "canCreate"/"canDelete" carry
+// an actual coarse, whole-chunk check right now - "canRead"/"canUpdate"
+// are reserved (this system's read/update permissions are inherently
+// per-field, see ResourceColumnMetadata's own canRead/canUpdate, so
+// there's no whole-chunk equivalent to check yet) and "none" is an
+// explicit no-op - both just pass.
+function resolveNamedCapability(
+  capability: "canCreate" | "canRead" | "canUpdate" | "canDelete" | "none",
+  metadata: ResourceTableMetadata | undefined,
+  record: PermissionRecord | undefined,
+  isOwner: boolean
+): boolean {
+  if (capability === "canCreate") {
+    return resolveCapability(metadata?.canCreate ?? null, record?.canCreate, isOwner, Boolean(record))
+  }
+  if (capability === "canDelete") {
+    return resolveCapability(metadata?.canDelete ?? null, record?.canDelete, isOwner, Boolean(record))
+  }
+  return true
 }
 
 // A query's own declared "inputType" (see route.ts's ResourceQuery.
@@ -189,7 +222,8 @@ export function applyInputTypeGuard(
   raw: Record<string, unknown>,
   userId: string,
   isOwner: boolean,
-  metadata: ResourceTableMetadata | undefined
+  metadata: ResourceTableMetadata | undefined,
+  requiredCapabilities?: ("canCreate" | "canRead" | "canUpdate" | "canDelete" | "none")[]
 ): Record<string, unknown> {
   const record = findPermission(chunkId, userId)
 
@@ -198,16 +232,6 @@ export function applyInputTypeGuard(
   // closed), same as before this precedence rule existed.
   if (!record && !isOwner) {
     throw new Error(`permission guard: no permission record for user "${userId}" on chunk "${chunkId}"`)
-  }
-
-  // This guard only ever knows how to handle exactly these 6 - anything
-  // else (a typo, a made-up name) throws here rather than silently
-  // falling through with no special treatment. Narrowing requestName to
-  // this closed union (via the "value is RequestName" guard above) also
-  // means the switch below can be made genuinely exhaustive - see its
-  // own "never" default.
-  if (!isRequestName(requestName)) {
-    throw new Error(`permission guard: unknown requestName "${requestName}"`)
   }
 
   // "metadata.columns" (not "record.fields") is now the authoritative
@@ -225,46 +249,54 @@ export function applyInputTypeGuard(
   const systemContext: Record<string, unknown> = {}
   const entries = Object.entries(inputType ?? {})
 
-  switch (requestName) {
-    case "create": {
-      const allowed = resolveCapability(metadata?.canCreate ?? null, record?.canCreate, isOwner, Boolean(record))
-      if (!allowed) {
-        throw new Error(`permission guard: user "${userId}" cannot create on chunk "${chunkId}"`)
-      }
-      break
+  // An EXPLICITLY empty array (not "undefined" - see capabilitiesFor's
+  // own comment) means something different from "no capability needed":
+  // it reads as "nothing was ever configured to allow this," not "this
+  // needs nothing to run" - so it blocks outright, for everyone,
+  // including the owner, rather than falling through to the normal
+  // by-name fallback (which would otherwise treat it exactly like
+  // declaring "none" and let it run unchecked). Declaring "none" is the
+  // only way to say "intentionally open" - an empty array is read as a
+  // mistake or a placeholder, not a decision.
+  if (requiredCapabilities !== undefined && requiredCapabilities.length === 0) {
+    throw new Error(
+      `permission guard: requestName "${requestName}" on chunk "${chunkId}" declares an empty requiredCapabilities - nothing has been granted to run it`
+    )
+  }
+
+  // Generic, name-agnostic gate - a query that needs canCreate, canDelete,
+  // and/or any other named capability says so itself (requiredCapabilities),
+  // falling back to the old by-name defaults when it doesn't
+  // (capabilitiesFor's own comment). A query needing more than one (e.g.
+  // a hand-authored maintenance query that deletes stale rows and creates
+  // missing ones in one pipeline) just declares all of them - this guard
+  // never has to recognize that query's own requestName to know what it
+  // needs, and a capability beyond canCreate/canDelete (e.g. "sync")
+  // resolves against its own independent override instead of either of
+  // those (resolveNamedCapability's own comment).
+  for (const capability of capabilitiesFor(requestName, requiredCapabilities)) {
+    const allowed = resolveNamedCapability(capability, metadata, record, isOwner)
+    if (!allowed) {
+      throw new Error(`permission guard: user "${userId}" lacks "${capability}" for requestName "${requestName}" on chunk "${chunkId}"`)
     }
-    case "delete": {
-      const allowed = resolveCapability(metadata?.canDelete ?? null, record?.canDelete, isOwner, Boolean(record))
-      if (!allowed) {
-        throw new Error(`permission guard: user "${userId}" cannot delete on chunk "${chunkId}"`)
+  }
+
+  // "update" is the one requestName that still needs its own special
+  // handling, not just a coarse capability check - it's a per-field
+  // canUpdate check, and only for fields actually sent (partial update
+  // by design).
+  if (requestName === "update") {
+    for (const [key, definition] of entries) {
+      if (key === "id" || definition.source !== "client" || definition.type !== "TEXT" || definition.actionBeforeSetValue) {
+        continue
       }
-      break
-    }
-    case "update":
-      for (const [key, definition] of entries) {
-        if (key === "id" || definition.source !== "client" || definition.type !== "TEXT" || definition.actionBeforeSetValue) {
-          continue
-        }
-        const requested = raw[key]
-        if (typeof requested === "undefined") {
-          continue
-        }
-        if (!resolveFieldCapability(key, "canUpdate", metadata, record, isOwner)) {
-          throw new Error(`permission guard: user "${userId}" cannot update field "${key}" on chunk "${chunkId}"`)
-        }
+      const requested = raw[key]
+      if (typeof requested === "undefined") {
+        continue
       }
-      break
-    // No guard-level gate of their own - "get"/"distinct-values" are
-    // governed entirely by their own inputType entries (permittedFields,
-    // per-field FIELD checks, etc.), and "meta" takes no guarded input
-    // at all.
-    case "get":
-    case "distinct-values":
-    case "meta":
-      break
-    default: {
-      const unhandled: never = requestName
-      throw new Error(`permission guard: unhandled requestName "${unhandled}"`)
+      if (!resolveFieldCapability(key, "canUpdate", metadata, record, isOwner)) {
+        throw new Error(`permission guard: user "${userId}" cannot update field "${key}" on chunk "${chunkId}"`)
+      }
     }
   }
 

@@ -57,14 +57,15 @@ export const STATIC_USER_CHUNK: ResourceDefinition = {
       { column: "fileId", keyType: "none", dataType: "text", canRead: true, canUpdate: true },
       { column: "fileObjectKey", keyType: "none", dataType: "text", canRead: true, canUpdate: true },
       { column: "timezone", keyType: "none", dataType: "text", canRead: true, canUpdate: false },
-      { column: "createdAt", keyType: "none", dataType: "timestamp with time zone", canRead: true, canUpdate: false , ignoreInUpdate: true , ignoreInCreate: true  },
-      { column: "updatedAt", keyType: "none", dataType: "timestamp with time zone", canRead: true, canUpdate: false ,  ignoreInUpdate: true , ignoreInCreate: true  },
+      { column: "createdAt", keyType: "none", dataType: "timestamp with time zone", canRead: true, canUpdate: false, ignoreInCreate: true, ignoreInUpdate: true },
+      { column: "updatedAt", keyType: "none", dataType: "timestamp with time zone", canRead: true, canUpdate: false, ignoreInCreate: true, ignoreInUpdate: true },
     ],
   },
   queries: [
     {
       requestName: "get",
       queryType: "default",
+      requiredCapabilities: ["canRead"],
       inputType: {
         fields: { type: "FIELD_LIST", variable: "permittedFields", source: "system" },
         systemCondition: { type: "CONDITION", variable: "_systemCondition", source: "system" },
@@ -110,6 +111,7 @@ CONDITION(
     {
       requestName: "create",
       queryType: "default",
+      requiredCapabilities: ["canCreate"],
       inputType: {
         id: { type: "TEXT", variable: "id", source: "client", required: true },
         uid: { type: "TEXT", variable: "uid", source: "client", required: true },
@@ -188,6 +190,7 @@ VALUES(
     {
       requestName: "update",
       queryType: "default",
+      requiredCapabilities: ["canUpdate"],
       inputType: {
         systemCondition: { type: "CONDITION", variable: "_systemCondition", source: "system" },
         clientConditions: { type: "CONDITION", variable: "_clientConditions", source: "client" },
@@ -274,6 +277,7 @@ CONDITION(
     {
       requestName: "delete",
       queryType: "default",
+      requiredCapabilities: ["canDelete"],
       inputType: {
         id: { type: "TEXT_LIST", variable: "id", source: "client", required: true },
       },
@@ -290,6 +294,7 @@ CONDITION(U.id IN {{id}})
     {
       requestName: "distinct-values",
       queryType: "default",
+      requiredCapabilities: ["canRead"],
       inputType: {
         field: { type: "FIELD", variable: "_uniqueField", source: "client" },
         uniqueSort: { type: "SORTING", variable: "_uniqueSort", source: "system" },
@@ -336,6 +341,7 @@ CONDITION(
     {
       requestName: "meta",
       queryType: "derived",
+      requiredCapabilities: ["none"],
       pipeline: [
         `
 FROM(User AS U),
@@ -359,8 +365,8 @@ export const STATIC_TABLE_ACCESS_CHUNK: ResourceDefinition = {
   metadata: {
     alias: "TA",
     table: "TableAccess",
-    canCreate: null,
-    canDelete: null,
+    canCreate: false,
+    canDelete: false,
     columns: [
       { column: "id", keyType: "primary", dataType: "uuid", canRead: null, canUpdate: null },
       {
@@ -383,6 +389,7 @@ export const STATIC_TABLE_ACCESS_CHUNK: ResourceDefinition = {
     {
       requestName: "get",
       queryType: "default",
+      requiredCapabilities: ["canRead"],
       inputType: {
         fields: { type: "FIELD_LIST", variable: "permittedFields", source: "system" },
         systemCondition: { type: "CONDITION", variable: "_systemCondition", source: "system" },
@@ -428,6 +435,7 @@ CONDITION(
     {
       requestName: "create",
       queryType: "default",
+      requiredCapabilities: ["canCreate"],
       inputType: {
         id: { type: "TEXT", variable: "id", source: "client", required: true },
         roleAssignmentId: { type: "TEXT", variable: "roleAssignmentId", source: "client", required: true },
@@ -464,6 +472,7 @@ VALUES(
     {
       requestName: "update",
       queryType: "default",
+      requiredCapabilities: ["canUpdate"],
       inputType: {
         systemCondition: { type: "CONDITION", variable: "_systemCondition", source: "system" },
         clientConditions: { type: "CONDITION", variable: "_clientConditions", source: "client" },
@@ -508,6 +517,7 @@ CONDITION(
     {
       requestName: "delete",
       queryType: "default",
+      requiredCapabilities: ["canDelete"],
       inputType: {
         id: { type: "TEXT_LIST", variable: "id", source: "client", required: true },
       },
@@ -524,6 +534,7 @@ CONDITION(TA.id IN {{id}})
     {
       requestName: "distinct-values",
       queryType: "default",
+      requiredCapabilities: ["canRead"],
       inputType: {
         field: { type: "FIELD", variable: "_uniqueField", source: "client" },
         uniqueSort: { type: "SORTING", variable: "_uniqueSort", source: "system" },
@@ -567,9 +578,23 @@ CONDITION(
 `,
       ],
     },
-    {
+        {
       requestName: "meta",
       queryType: "derived",
+      requiredCapabilities: ["none"],
+      pipeline: [
+        `
+FROM(FieldAccess AS FA),
+COLUMNS(columnName, dataType)
+`,
+      ],
+    },
+    {
+      requestName: "sync-access-permissions-records",
+      queryType: "derived",
+      // Both halves of the fixed vocabulary, since this pipeline does
+      // both: deletes stale rows and creates missing ones.
+      requiredCapabilities: ["none"],
       inputType: {
         systemCondition: { type: "CONDITION", variable: "_systemCondition", source: "system" },
         clientConditions: { type: "CONDITION", variable: "_clientConditions", source: "client" },
@@ -625,16 +650,19 @@ WITH(
       TA.updatedAt = NOW()
     ),
     CONDITION(
-      T.table_schema = 'public' AND
-      T.table_type = 'BASE TABLE' AND
-      NOT EXISTS(
-        FROM(TableAccess AS TA2),
-        CONDITION(
-          TA2.tableName = T.table_name AND
-          TA2.roleAssignmentId = {{roleAssignmentId}}
-        )
-      )
-    ),
+  T.table_schema = 'public' AND
+  T.table_type = 'BASE TABLE' AND
+  T.table_name <> 'UserOtp' AND
+  T.table_name <> 'UserResetToken' AND
+  NOT EXISTS(
+    FROM(TableAccess AS TA2),
+    CONDITION(
+      TA2.tableName = T.table_name AND
+      TA2.roleAssignmentId = {{roleAssignmentId}}
+    )
+  )
+)
+,
     RETURNING(TA.id, TA.tableName)
   )
 ),
@@ -660,10 +688,10 @@ CONDITION(
   ],
 }
 
-// A plain, in-repo snapshot of the real "field-access" chunk as
-// orchestration-backend currently serves it (pulled straight from
-// GET /backend-chunks on 2026-10-11) - same sandbox pattern as the
-// chunks above.
+// // A plain, in-repo snapshot of the real "field-access" chunk as
+// // orchestration-backend currently serves it (pulled straight from
+// // GET /backend-chunks on 2026-10-11) - same sandbox pattern as the
+// // chunks above.
 export const STATIC_FIELD_ACCESS_CHUNK: ResourceDefinition = {
   id: "field-access",
   version: 1,
@@ -695,6 +723,7 @@ export const STATIC_FIELD_ACCESS_CHUNK: ResourceDefinition = {
     {
       requestName: "get",
       queryType: "default",
+      requiredCapabilities: ["canRead"],
       inputType: {
         fields: { type: "FIELD_LIST", variable: "permittedFields", source: "system" },
         systemCondition: { type: "CONDITION", variable: "_systemCondition", source: "system" },
@@ -740,6 +769,7 @@ CONDITION(
     {
       requestName: "create",
       queryType: "default",
+      requiredCapabilities: ["canCreate"],
       inputType: {
         id: { type: "TEXT", variable: "id", source: "client", required: true },
         tableAccessId: { type: "TEXT", variable: "tableAccessId", source: "client", required: true },
@@ -776,6 +806,7 @@ VALUES(
     {
       requestName: "update",
       queryType: "default",
+      requiredCapabilities: ["canUpdate"],
       inputType: {
         systemCondition: { type: "CONDITION", variable: "_systemCondition", source: "system" },
         clientConditions: { type: "CONDITION", variable: "_clientConditions", source: "client" },
@@ -820,6 +851,7 @@ CONDITION(
     {
       requestName: "delete",
       queryType: "default",
+      requiredCapabilities: ["canDelete"],
       inputType: {
         id: { type: "TEXT_LIST", variable: "id", source: "client", required: true },
       },
@@ -836,6 +868,7 @@ CONDITION(FA.id IN {{id}})
     {
       requestName: "distinct-values",
       queryType: "default",
+      requiredCapabilities: ["canRead"],
       inputType: {
         field: { type: "FIELD", variable: "_uniqueField", source: "client" },
         uniqueSort: { type: "SORTING", variable: "_uniqueSort", source: "system" },
@@ -882,6 +915,7 @@ CONDITION(
     {
       requestName: "meta",
       queryType: "derived",
+      requiredCapabilities: ["none"],
       pipeline: [
         `
 FROM(FieldAccess AS FA),
@@ -926,6 +960,7 @@ export const STATIC_PERMISSION_CONDITION_CHUNK: ResourceDefinition = {
     {
       requestName: "get",
       queryType: "default",
+      requiredCapabilities: ["canRead"],
       inputType: {
         fields: { type: "FIELD_LIST", variable: "permittedFields", source: "system" },
         systemCondition: { type: "CONDITION", variable: "_systemCondition", source: "system" },
@@ -971,6 +1006,7 @@ CONDITION(
     {
       requestName: "create",
       queryType: "default",
+      requiredCapabilities: ["canCreate"],
       inputType: {
         id: { type: "TEXT", variable: "id", source: "client", required: true },
         tableAccessId: { type: "TEXT", variable: "tableAccessId", source: "client", required: true },
@@ -1001,6 +1037,7 @@ VALUES(
     {
       requestName: "update",
       queryType: "default",
+      requiredCapabilities: ["canUpdate"],
       inputType: {
         systemCondition: { type: "CONDITION", variable: "_systemCondition", source: "system" },
         clientConditions: { type: "CONDITION", variable: "_clientConditions", source: "client" },
@@ -1039,6 +1076,7 @@ CONDITION(
     {
       requestName: "delete",
       queryType: "default",
+      requiredCapabilities: ["canDelete"],
       inputType: {
         id: { type: "TEXT_LIST", variable: "id", source: "client", required: true },
       },
@@ -1055,6 +1093,7 @@ CONDITION(PC.id IN {{id}})
     {
       requestName: "distinct-values",
       queryType: "default",
+      requiredCapabilities: ["canRead"],
       inputType: {
         field: { type: "FIELD", variable: "_uniqueField", source: "client" },
         uniqueSort: { type: "SORTING", variable: "_uniqueSort", source: "system" },
@@ -1101,6 +1140,7 @@ CONDITION(
     {
       requestName: "meta",
       queryType: "derived",
+      requiredCapabilities: ["none"],
       pipeline: [
         `
 FROM(PermissionCondition AS PC),
@@ -1112,8 +1152,8 @@ COLUMNS(columnName, dataType)
 }
 
 export const STATIC_CHUNKS: Record<string, ResourceDefinition> = {
-  [STATIC_USER_CHUNK.id]: STATIC_USER_CHUNK,
-  [STATIC_TABLE_ACCESS_CHUNK.id]: STATIC_TABLE_ACCESS_CHUNK,
-  [STATIC_FIELD_ACCESS_CHUNK.id]: STATIC_FIELD_ACCESS_CHUNK,
-  [STATIC_PERMISSION_CONDITION_CHUNK.id]: STATIC_PERMISSION_CONDITION_CHUNK,
+  // [STATIC_USER_CHUNK.id]: STATIC_USER_CHUNK,
+  // [STATIC_TABLE_ACCESS_CHUNK.id]: STATIC_TABLE_ACCESS_CHUNK,
+  // [STATIC_FIELD_ACCESS_CHUNK.id]: STATIC_FIELD_ACCESS_CHUNK,
+  // [STATIC_PERMISSION_CONDITION_CHUNK.id]: STATIC_PERMISSION_CONDITION_CHUNK,
 }

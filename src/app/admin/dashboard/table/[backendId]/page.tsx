@@ -192,7 +192,12 @@ export default async function BackendTablePage({
   }
 
   const [rows, countRows] = body as [Record<string, unknown>[], Record<string, unknown>[]]
-  const columns = rows.length > 0 ? Object.keys(rows[0]) : []
+  const allColumns = rows.length > 0 ? Object.keys(rows[0]) : []
+  // A column flagged "ignoreInRead" (e.g. a primary key only needed
+  // internally) still comes back in every row - MainTable's own
+  // rowIdentityKey lookup reads straight off "rows", unaffected by this -
+  // it's just not rendered as its own visible column.
+  const columns = allColumns.filter((column) => !metadata?.columns.find((c) => `${metadata.alias}.${c.column}` === column)?.ignoreInRead)
 
   const totalCount = Number(countRows?.[0]?.count ?? 0)
   const totalPages = Math.max(1, Math.ceil(totalCount / currentLimit))

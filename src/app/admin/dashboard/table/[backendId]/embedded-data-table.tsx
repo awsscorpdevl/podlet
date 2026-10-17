@@ -134,6 +134,14 @@ export function EmbeddedDataTable({
 
   const rows = data?.rows ?? []
   const columns = useMemo(() => (data && data.rows.length > 0 ? Object.keys(data.rows[0]) : []), [data])
+  // What actually gets its own <th>/<td> - a column flagged
+  // "ignoreInRead" (e.g. a primary key only needed internally) still
+  // comes back in every row (that's "columns" above, used for search
+  // scope), it's just not rendered as a visible column.
+  const renderedColumns = useMemo(
+    () => columns.filter((column) => !metadata?.columns.find((c) => `${metadata.alias}.${c.column}` === column)?.ignoreInRead),
+    [columns, metadata]
+  )
   const fieldDataTypes = buildFieldDataTypes(metadata)
 
   useEffect(() => {
@@ -215,7 +223,7 @@ export function EmbeddedDataTable({
           <thead className="bg-admin-surface-soft text-admin-muted">
             <tr>
               {selection && <th className="w-8 px-3 py-2" />}
-              {columns.map((column) => (
+              {renderedColumns.map((column) => (
                 <th key={column} className="whitespace-nowrap px-3 py-2 font-medium">
                   <EmbeddedColumnHeader
                     backendId={backendId}
@@ -261,7 +269,7 @@ export function EmbeddedDataTable({
                       />
                     </td>
                   )}
-                  {columns.map((column) => (
+                  {renderedColumns.map((column) => (
                     <td
                       key={column}
                       onClick={() => selection && rowValue && toggleRow(rowValue)}

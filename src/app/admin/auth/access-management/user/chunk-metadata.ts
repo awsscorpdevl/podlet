@@ -14,6 +14,11 @@ export interface ChunkColumnMetadata {
   // for it entirely rather than show one that can never affect anything.
   ignoreInCreate?: boolean
   ignoreInUpdate?: boolean
+  // Distinct from "canRead" (which controls whether the backend even
+  // SELECTs this column) - this is purely "don't render it as a visible
+  // column," so a value still needed internally (e.g. a primary key)
+  // stays in the row data without being shown.
+  ignoreInRead?: boolean
 }
 
 // What the "demo-user" (see every other requestName in this app) can

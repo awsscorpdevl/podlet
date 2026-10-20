@@ -624,8 +624,8 @@ pipeline: [
   ),
   deleted_permission_condition AS (
     DELETE(PermissionCondition AS PC),
-    USING(stale_table_access AS STA),
-    CONDITION(PC.tableAccessId = STA.id),
+    USING(deleted_field_access AS DFA),
+    CONDITION(PC.fieldAccessId = DFA.id),
     RETURNING(PC.id)
   )
 ),
@@ -943,15 +943,14 @@ export const STATIC_PERMISSION_CONDITION_CHUNK: ResourceDefinition = {
     columns: [
       { column: "id", keyType: "primary", dataType: "uuid", canRead: null, canUpdate: null },
       {
-        column: "tableAccessId",
+        column: "fieldAccessId",
         keyType: "foreign",
         dataType: "uuid",
         canRead: null,
         canUpdate: null,
-        backendChunkReference: "table-access",
+        backendChunkReference: "field-access",
         backendChunkReferenceField: "id",
       },
-      { column: "filterField", keyType: "none", dataType: "text", canRead: null, canUpdate: null },
       { column: "filterValue", keyType: "none", dataType: "text", canRead: null, canUpdate: null },
       { column: "createdAt", keyType: "none", dataType: "timestamp with time zone", canRead: null, canUpdate: null, ignoreInCreate: true, ignoreInUpdate: true },
     ],
@@ -1009,8 +1008,7 @@ CONDITION(
       requiredCapabilities: ["canCreate"],
       inputType: {
         id: { type: "TEXT", variable: "id", source: "client", required: true },
-        tableAccessId: { type: "TEXT", variable: "tableAccessId", source: "client", required: true },
-        filterField: { type: "TEXT", variable: "filterField", source: "client", required: true },
+        fieldAccessId: { type: "TEXT", variable: "fieldAccessId", source: "client", required: true },
         filterValue: { type: "TEXT", variable: "filterValue", source: "client", required: true },
         createdAt: { type: "TEXT", variable: "createdAt", source: "client", required: true, actionBeforeSetValue: "SET_SYSTEM_CURRENT_TIMESTAMPZ" },
       },
@@ -1018,16 +1016,14 @@ CONDITION(
         `
 VARIABLES(
   id,
-  tableAccessId,
-  filterField,
+  fieldAccessId,
   filterValue,
   createdAt
 ),
 CREATE(PermissionCondition AS PC),
 VALUES(
   PC.id = {{id}},
-  PC.tableAccessId = {{tableAccessId}},
-  PC.filterField = {{filterField}},
+  PC.fieldAccessId = {{fieldAccessId}},
   PC.filterValue = {{filterValue}},
   PC.createdAt = {{createdAt}}
 )
@@ -1042,8 +1038,7 @@ VALUES(
         systemCondition: { type: "CONDITION", variable: "_systemCondition", source: "system" },
         clientConditions: { type: "CONDITION", variable: "_clientConditions", source: "client" },
         id: { type: "TEXT", variable: "id", source: "client", required: true },
-        tableAccessId: { type: "TEXT", variable: "_tableAccessId", source: "client" },
-        filterField: { type: "TEXT", variable: "_filterField", source: "client" },
+        fieldAccessId: { type: "TEXT", variable: "_fieldAccessId", source: "client" },
         filterValue: { type: "TEXT", variable: "_filterValue", source: "client" },
         createdAt: { type: "TEXT", variable: "_createdAt", source: "client", actionBeforeSetValue: "SET_SYSTEM_CURRENT_TIMESTAMPZ" },
       },
@@ -1052,16 +1047,14 @@ VALUES(
 VARIABLES(
   _systemCondition,
   _clientConditions,
-  _tableAccessId,
-  _filterField,
+  _fieldAccessId,
   _filterValue,
   _createdAt,
   id
 ),
 UPDATE(PermissionCondition AS PC),
 VALUES(
-  PC.tableAccessId = {{_tableAccessId}},
-  PC.filterField = {{_filterField}},
+  PC.fieldAccessId = {{_fieldAccessId}},
   PC.filterValue = {{_filterValue}},
   PC.createdAt = {{_createdAt}}
 ),

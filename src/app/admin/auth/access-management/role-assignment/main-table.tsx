@@ -3,6 +3,8 @@
 import { useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { useRouter } from "next/navigation"
+import Link from "next/link"
+import { ShieldCheck } from "lucide-react"
 import { buildFieldDataTypes, fetchChunkMetadata } from "./chunk-metadata"
 import { formatCellValue } from "@/lib/format-cell-value"
 import { useDeleteSelection } from "./use-delete-selection"
@@ -10,7 +12,6 @@ import { UniqueFieldDropdown } from "./unique-field-dropdown"
 import { SearchBox } from "./search-box"
 import { CreateRecordDialog } from "./create-record-dialog"
 import { UpdateRecordDialog } from "./update-record-dialog"
-import { ManagePermissionsDialog } from "./manage-permissions-dialog"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -125,7 +126,16 @@ export function MainTable({
                   )}
                   {columns.length > 0 && (
                     <td className="whitespace-nowrap px-4 py-3">
-                      {rowValue && <ManagePermissionsDialog roleAssignmentId={rowValue} />}
+                      {rowValue && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          render={<Link href={`/admin/auth/access-management/role-assignment/${rowValue}`} />}
+                        >
+                          <ShieldCheck aria-hidden className="size-3.5" />
+                          Manage Permissions
+                        </Button>
+                      )}
                     </td>
                   )}
                 </tr>

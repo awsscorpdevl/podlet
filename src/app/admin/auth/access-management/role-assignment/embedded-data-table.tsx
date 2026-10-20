@@ -1,8 +1,8 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { Fragment, useEffect, useMemo, useRef, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { Loader2, Search as SearchIcon, X } from "lucide-react"
+import { ChevronDown, ChevronRight, Loader2, Search as SearchIcon, X } from "lucide-react"
 import { buildFieldDataTypes, fetchChunkMetadata } from "./chunk-metadata"
 import { formatCellValue } from "@/lib/format-cell-value"
 import { buildClientConditions } from "./client-conditions"
@@ -31,8 +31,9 @@ interface RowsQueryOptions {
   // permittedFields). Empty on the very first fetch - search is simply
   // skipped until at least one row (and its columns) is known.
   columns: string[]
-  // A caller-forced condition (e.g. ManagePermissionsDialog scoping
-  // this down to one role assignment's own table-access rows) - always
+  // A caller-forced condition (e.g. the per-role-assignment permissions
+  // page scoping this down to one role assignment's own table-access
+  // rows) - always
   // AND'd in alongside whatever the user's own search/filter state
   // produces, never replaced by it. Undefined for the table's normal,
   // unscoped use (the main table-access/role-assignment page itself).
@@ -106,16 +107,17 @@ export function EmbeddedDataTable({
   fixedClientCondition,
   renderUpdateDialog,
   inlineEditable,
+  renderRowExpansion,
 }: {
   backendId: string
   referenceField?: string
   selection?: EmbeddedTableSelection
   fixedClientCondition?: string
   // Overrides the default trailing-column UpdateRecordDialog per row
-  // (e.g. ManagePermissionsDialog's own table-access list swaps in a
-  // "Field Access" drill-down button instead, since its own editable
-  // fields are now inline - see "inlineEditable" below). The trailing
-  // column itself only appears when this is given, or when
+  // (e.g. the per-role-assignment permissions page's own table-access
+  // list swaps in a "Field Access" drill-down button instead, since its
+  // own editable fields are now inline - see "inlineEditable" below).
+  // The trailing column itself only appears when this is given, or when
   // "inlineEditable" is false (the normal, unscoped page use).
   renderUpdateDialog?: (row: Record<string, unknown>, onUpdated: () => void) => React.ReactNode
   // Renders a boolean column this user can update as a Switch right in
@@ -126,6 +128,14 @@ export function EmbeddedDataTable({
   // boolean, or that this user can't update, still renders as plain
   // text regardless.
   inlineEditable?: boolean
+  // Branches each row into its own collapsible sub-section (e.g. the
+  // field-access dialog's own per-field PermissionCondition list) -
+  // each row expands/collapses independently (not a single shared
+  // selection across the whole table), rendered as its own <tr> right
+  // below that row when expanded. Takes the row and its own resolved
+  // primary-key id (same one inline editing already needs), since a
+  // nested list almost always wants to scope itself by that id.
+  renderRowExpansion?: (row: Record<string, unknown>, rowId: string) => React.ReactNode
 }) {
   const queryClient = useQueryClient()
   const [search, setSearch] = useState("")
@@ -140,6 +150,11 @@ export function EmbeddedDataTable({
   // rather than leaving a toggle silently unresponsive (or double-
   // sendable) until refetchRows's own invalidation comes back.
   const [pendingCells, setPendingCells] = useState<Set<string>>(new Set())
+  // Which rows' own "renderRowExpansion" branch is currently open -
+  // keyed by that row's resolved primary-key id, independent per row (no
+  // single shared "selected row" the way a radio-style selection would
+  // be).
+  const [expandedRowIds, setExpandedRowIds] = useState<Set<string>>(new Set())
   // Last known non-empty column list - fetchRows needs this to scope a
   // search across every readable field (see buildClientConditions's own
   // comment), but the columns a fetch will return aren't known until
@@ -189,10 +204,22 @@ export function EmbeddedDataTable({
   const totalPages = Math.max(1, Math.ceil(totalCount / limit))
   const referenceKey = metadata && referenceField ? `${metadata.alias}.${referenceField}` : ""
   const primaryKeyColumn = metadata?.columns.find((c) => c.keyType === "primary")
-  const showActionColumn = Boolean(renderUpdateDialog) || !inlineEditable
+  const showActionColumn = Boolean(renderUpdateDialog) || Boolean(renderRowExpansion) || !inlineEditable
 
   function refetchRows() {
     return queryClient.invalidateQueries({ queryKey: ["embedded-table-rows", backendId] })
+  }
+
+  function toggleRowExpansion(rowId: string) {
+    setExpandedRowIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(rowId)) {
+        next.delete(rowId)
+      } else {
+        next.add(rowId)
+      }
+      return next
+    })
   }
 
   // Whether this user can update "bareColumn" (the plain, un-prefixed
@@ -331,8 +358,11 @@ export function EmbeddedDataTable({
               const rowValue = referenceKey ? String(row[referenceKey] ?? "") : ""
               const checked = checkedValues.has(rowValue)
               const rowId = metadata && primaryKeyColumn ? String(row[`${metadata.alias}.${primaryKeyColumn.column}`] ?? "") : ""
+              const expanded = Boolean(renderRowExpansion) && rowId !== "" && expandedRowIds.has(rowId)
+              const totalColumns = (selection ? 1 : 0) + renderedColumns.length + (showActionColumn ? 1 : 0)
               return (
-                <tr key={index} className="border-t border-admin-border">
+                <Fragment key={index}>
+                <tr className="border-t border-admin-border">
                   {selection && (
                     <td className="px-3 py-2">
                       <input
@@ -377,7 +407,20 @@ export function EmbeddedDataTable({
                   })}
                   {showActionColumn && columns.length > 0 && (
                     <td className="whitespace-nowrap px-3 py-2">
-                      {renderUpdateDialog ? (
+                      {renderRowExpansion ? (
+                        <button
+                          type="button"
+                          disabled={!rowId}
+                          onClick={() => toggleRowExpansion(rowId)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-admin-border px-2.5 py-1 text-sm text-admin-text hover:bg-admin-surface-soft disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {expanded ? (
+                            <ChevronDown aria-hidden className="size-3.5" />
+                          ) : (
+                            <ChevronRight aria-hidden className="size-3.5" />
+                          )}
+                        </button>
+                      ) : renderUpdateDialog ? (
                         renderUpdateDialog(row, refetchRows)
                       ) : (
                         <UpdateRecordDialog backendId={backendId} row={row} onUpdated={refetchRows} />
@@ -385,6 +428,14 @@ export function EmbeddedDataTable({
                     </td>
                   )}
                 </tr>
+                {expanded && renderRowExpansion && (
+                  <tr className="border-t border-admin-border bg-admin-surface-soft">
+                    <td colSpan={totalColumns} className="px-3 py-3">
+                      {renderRowExpansion(row, rowId)}
+                    </td>
+                  </tr>
+                )}
+                </Fragment>
               )
             })}
           </tbody>

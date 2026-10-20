@@ -7,11 +7,16 @@ import { Button } from "@/components/ui/button"
 import { EmbeddedDataTable } from "./embedded-data-table"
 import { escapeConditionLiteral } from "./client-conditions"
 
-// Opened from a table-access row inside ManagePermissionsDialog's own
-// inline-editable list (canCreate/canDelete are already toggled
-// directly in that table, no dialog needed for those) - a "second
-// window" onto that one table's own FieldAccess rows, inline-editable
-// the same way via EmbeddedDataTable's own "inlineEditable".
+// Opened from a table-access row inside the per-role-assignment
+// permissions page's own inline-editable list (canCreate/canDelete are
+// already toggled directly in that table, no dialog needed for those) -
+// a "second window" onto that one table's own FieldAccess rows,
+// inline-editable the same way via EmbeddedDataTable's own
+// "inlineEditable". Each field's own row branches into its own
+// collapsible PermissionCondition list via "renderRowExpansion" -
+// independent per row, not a single shared selection - since
+// PermissionCondition is scoped per FieldAccess now, not per
+// TableAccess (see seed-templates.ts's own comment on why).
 export function TableAccessFieldAccessDialog({ row }: { row: Record<string, unknown> }) {
   const [open, setOpen] = useState(false)
   const tableAccessId = String(row["TA.id"] ?? "")
@@ -29,10 +34,25 @@ export function TableAccessFieldAccessDialog({ row }: { row: Record<string, unkn
             Field access for <span className="font-mono">{tableName}</span>
           </DialogTitle>
         </DialogHeader>
+
         <EmbeddedDataTable
           backendId="field-access"
           fixedClientCondition={`FA.tableAccessId = "${escapeConditionLiteral(tableAccessId)}"`}
           inlineEditable
+          renderRowExpansion={(fieldRow, fieldAccessId) => {
+            const fieldName = String(fieldRow["FA.fieldName"] ?? fieldAccessId)
+            return (
+              <div className="flex flex-col gap-2">
+                <p className="text-xs font-medium text-admin-muted">
+                  Permission conditions for <span className="font-mono">{fieldName}</span>
+                </p>
+                <EmbeddedDataTable
+                  backendId="permission-condition"
+                  fixedClientCondition={`PC.fieldAccessId = "${escapeConditionLiteral(fieldAccessId)}"`}
+                />
+              </div>
+            )
+          }}
         />
       </DialogContent>
     </Dialog>

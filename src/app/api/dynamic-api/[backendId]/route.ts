@@ -1,29 +1,35 @@
 import { cookies } from "next/headers"
 import { NextRequest, NextResponse } from "next/server"
-import { ChunkV2, CompilerV2 } from "@/lib/compiler/compiler"
-import { getChunkAliasSchema } from "@/lib/compiler/table-metadata"
 import { applyInputTypeGuard, getPermissionSummary, type FieldDefinition } from "@/lib/compiler/permission-guard"
+import { compileRawSql } from "@/lib/compiler/raw-sql-compiler"
 import { getPool } from "@/lib/db/pool"
 import { SESSION_COOKIE_NAME, SessionStoreUnavailableError, getSession } from "@/lib/auth/session"
-import { STATIC_CHUNKS } from "./static-chunk"
+
+// This route no longer runs anything through the DSL compiler
+// (lib/compiler/compiler.ts's ChunkV2/CompilerV2) - every query now
+// carries its own "rawPipeline" (see raw-sql-compiler.ts), compiled and
+// run directly as plain Postgres SQL. compiler.ts itself is left in
+// place (not deleted) since lib/compiler/table-metadata.ts and other
+// code still reference its types, but nothing in this file imports or
+// calls it anymore.
 
 // One generic dynamic route, no business logic:
 //   backendId -> find resource -> pick the named query for this
-//   request -> compiler.compile -> one real parameterized query per
-//   pipeline entry -> array of row-sets, same order.
-// All tokenizing/parsing/codegen logic lives in
-// @/lib/compiler/compiler.ts.
+//   request -> compileRawSql -> one real parameterized query per
+//   "rawPipeline" entry -> array of row-sets, same order.
+// All placeholder-substitution logic lives in
+// @/lib/compiler/raw-sql-compiler.ts.
 //
 // Create/read/update/delete/distinct-values on the same table are one
 // unit here (one "resource", one id) rather than separate chunk ids or
 // separate routes - each operation is just a differently-named entry in
 // that resource's own "queries" list, looked up by "requestName" (GET
 // below is the one exception, always "meta"; POST looks up whatever
-// "requestName" its body sends). A query's "pipeline" can hold more
+// "requestName" its body sends). A query's "rawPipeline" can hold more
 // than one entry - e.g. "get" below has the
 // actual rows at index 0 and a COUNT(*) at index 1, both compiled from
 // the same systemContext and run together, so the response is always
-// an array of row-sets: result[0] for the first pipeline entry,
+// an array of row-sets: result[0] for the first entry,
 // result[1] for the second, and so on - never a single bare object.
 
 export interface ResourceQuery {
@@ -39,7 +45,6 @@ export interface ResourceQuery {
   // values in use so far; absent entirely means not decided either way
   // (same "absent, not empty" convention as inputType above).
   queryType?: string
-  pipeline: string[]
   // The coarse, whole-operation capability(ies) this query needs,
   // declared by the query itself rather than guessed from its own
   // "requestName" - see permission-guard.ts's own applyInputTypeGuard.
@@ -60,6 +65,24 @@ export interface ResourceQuery {
   // for anything else) - every already-synced chunk's generated create/
   // delete queries predate this field.
   requiredCapabilities?: ("canCreate" | "canRead" | "canUpdate" | "canDelete" | "none")[]
+  // A hand-written raw-SQL query, one entry per round-trip to the DB -
+  // see raw-sql-compiler.ts's own comment for the "{{name}}" placeholder
+  // syntax. This is the only way a query actually runs now (the DSL
+  // compiler, lib/compiler/compiler.ts, is no longer wired into this
+  // route at all - see this file's own top-of-file comment). Optional
+  // only at the type level; a query with no "rawPipeline" simply can't
+  // be run (see the POST handler below).
+  rawPipeline?: string[]
+  // Mirrors orchestration-backend's own BackendChunkQueryDto.customized -
+  // set once a query (default or derived) has been hand-edited through
+  // its own admin UI (orchestration-web-client's EditQueryDialog, PATCH
+  // /backend-chunks/:id/queries/:requestName). Purely informational here
+  // - this route doesn't read it, it only exists so a live-fetched
+  // ResourceDefinition's own shape round-trips through this type without
+  // a cast. See BackendChunkSyncService.syncFundamentalChunk for what it
+  // actually changes server-side (a table-shape resync leaves a
+  // customized query alone instead of regenerating it).
+  customized?: boolean
 }
 
 // One real column's declared (not introspected) facts - "keyType"
@@ -151,9 +174,7 @@ const ORCHESTRATION_BACKEND_URL = process.env.ORCHESTRATION_BACKEND_URL ?? "http
 // backend's own template (backend-chunk-sync.service.ts/seed-backend-
 // chunks.ts) and remove the entry here.
 async function fetchResource(backendId: string): Promise<ResourceDefinition | undefined> {
-  if (backendId in STATIC_CHUNKS) {
-    return STATIC_CHUNKS[backendId]
-  }
+
   const res = await fetch(`${ORCHESTRATION_BACKEND_URL}/backend-chunks`, { cache: "no-store" })
   if (!res.ok) {
     throw new Error(`orchestration-backend: failed to fetch backend chunks (${res.status})`)
@@ -161,19 +182,6 @@ async function fetchResource(backendId: string): Promise<ResourceDefinition | un
   const body = (await res.json()) as { data: ResourceDefinition[] }
   return body.data.find((resource) => resource.id === backendId)
 }
-
-// Wraps one resource's named query pipeline back into the plain
-// ChunkV2 shape CompilerV2.compile() already expects - the resource/
-// query split is a route-level convenience, not a compiler concept.
-export function toChunk(resource: ResourceDefinition, requestName: string): ChunkV2 {
-  const query = resource.queries.find((q) => q.requestName === requestName)
-  if (!query || query.pipeline.length === 0) {
-    throw new Error(`resource "${resource.id}" has no "${requestName}" query`)
-  }
-  return { id: resource.id, version: resource.version, pipelines: query.pipeline }
-}
-
-const compiler = new CompilerV2()
 
 // The one place in this route that resolves WHO is calling - every
 // permission-relevant value this route used to trust off the request
@@ -201,14 +209,19 @@ async function requireSession(): Promise<{ userId: string; isOwner: boolean } | 
   return { userId: session.userId, isOwner: session.userAccountType === "owner" }
 }
 
-// Compiles the chunk and runs every resulting query in order, wrapping
-// each one's rows into the response array - shared by both GET and
-// POST below, since neither differs in this part.
-export async function runChunk(chunk: ChunkV2, systemContext: Record<string, unknown>, schema: Awaited<ReturnType<typeof getChunkAliasSchema>>) {
-  const compiled = compiler.compile({ chunk, systemContext, schema })
+// Compiles and runs every entry of a query's own "rawPipeline" in order,
+// wrapping each one's rows into the response array - shared by both GET
+// and POST below, since neither differs in this part.
+export async function runRawPipeline(
+  rawPipeline: string[],
+  inputType: Record<string, FieldDefinition> | undefined,
+  systemContext: Record<string, unknown>
+) {
   const results: unknown[][] = []
-  for (const { sql, params: queryParams } of compiled) {
-    const result = await getPool().query(sql, queryParams)
+  for (const sqlTemplate of rawPipeline) {
+    const { sql, params } = compileRawSql(sqlTemplate, inputType, systemContext)
+      console.log("runChunk SQL", sql, "params", params)
+    const result = await getPool().query(sql, params)
     results.push(result.rows)
   }
   return results
@@ -301,16 +314,14 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   }
 
   try {
-    const chunk = toChunk(resource, requestName)
     const query = resource.queries.find((q) => q.requestName === requestName)
 
     // Every requestName goes through applyInputTypeGuard now, driven
     // entirely by this query's own declared "inputType" - no DSL
     // strings, no requestName-shaped guard logic left here. A query
-    // with no inputType (every chunk besides "students" so far - see
-    // static-chunk.ts) gets back an empty systemContext, so its own
-    // pipeline's required variables fail loudly at compile time instead
-    // of silently running with the wrong data.
+    // with no inputType gets back an empty systemContext, so its own
+    // "rawPipeline"'s required "{{name}}"s fail loudly at compile time
+    // instead of silently running with the wrong data.
     const systemContext = applyInputTypeGuard(
       backendId,
       requestName,
@@ -322,9 +333,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       query?.requiredCapabilities
     )
 
-    const schema = await getChunkAliasSchema(chunk)
-    console.log(systemContext)
-    const results = await runChunk(chunk, systemContext, schema)
+    // Every query runs through "rawPipeline" now - see this file's own
+    // top-of-file comment. A query with none can't be run at all.
+    if (!query?.rawPipeline) {
+      throw new Error(`resource "${resource.id}" has no "${requestName}" rawPipeline query`)
+    }
+    const results = await runRawPipeline(query.rawPipeline, query.inputType, systemContext)
     return NextResponse.json(results)
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "Request failed" }, { status: 400 })

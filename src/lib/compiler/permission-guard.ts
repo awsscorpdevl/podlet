@@ -321,6 +321,16 @@ export function applyInputTypeGuard(
   for (const [key, definition] of entries) {
     const systemContextKey = systemContextKeyFor(definition)
 
+    // Pre-seeded so the switch below can simply overwrite it with a
+    // real client/system value when one resolves - previously declared
+    // but never actually read (the DSL path got its own defaults from
+    // the pipeline's own "VARIABLES(_limit = 10)" instead, a mechanism
+    // raw-sql-compiler.ts has no equivalent of), so this was dead data
+    // until now.
+    if (typeof definition.default !== "undefined") {
+      systemContext[systemContextKey] = definition.default
+    }
+
     switch (definition.type) {
       case "FIELD_LIST":
         if (definition.source === "system") {

@@ -31,7 +31,7 @@ const TABLES = [
 // "Tables" dashboard group since they're about who-can-access-what
 // rather than app data, same reasoning that already put "Users" here.
 const TEAM_TABLES = [
-  { title: "Users", url: "/admin/auth/access-management/user" },
+  { title: "Users", url: "/admin/dashboard/table/user" },
   { title: "Roles", url: "/admin/dashboard/table/roles" },
   { title: "Role Assignments", url: "/admin/auth/access-management/role-assignment" },
   { title: "Permission Conditions", url: "/admin/auth/access-management/permission-condition" },

@@ -63,6 +63,7 @@ export function TableAccessPermissionsClient({ roleAssignmentId }: { roleAssignm
       <EmbeddedDataTable
         backendId="table-access"
         fixedClientCondition={`TA.roleAssignmentId = "${escapeConditionLiteral(roleAssignmentId)}"`}
+        createInitialValues={{ roleAssignmentId }}
         inlineEditable
         renderUpdateDialog={(row) => <TableAccessFieldAccessDialog row={row} />}
       />

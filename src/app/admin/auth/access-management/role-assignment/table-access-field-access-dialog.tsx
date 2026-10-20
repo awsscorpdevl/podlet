@@ -6,6 +6,9 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { Button } from "@/components/ui/button"
 import { EmbeddedDataTable } from "./embedded-data-table"
 import { escapeConditionLiteral } from "./client-conditions"
+import { CreatePermissionConditionDialog } from "./create-permission-condition-dialog"
+import { UpdatePermissionConditionDialog } from "./update-permission-condition-dialog"
+import { DeletePermissionConditionButton } from "./delete-permission-condition-button"
 
 // Opened from a table-access row inside the per-role-assignment
 // permissions page's own inline-editable list (canCreate/canDelete are
@@ -38,6 +41,7 @@ export function TableAccessFieldAccessDialog({ row }: { row: Record<string, unkn
         <EmbeddedDataTable
           backendId="field-access"
           fixedClientCondition={`FA.tableAccessId = "${escapeConditionLiteral(tableAccessId)}"`}
+          createInitialValues={{ tableAccessId }}
           inlineEditable
           renderRowExpansion={(fieldRow, fieldAccessId) => {
             const fieldName = String(fieldRow["FA.fieldName"] ?? fieldAccessId)
@@ -49,6 +53,25 @@ export function TableAccessFieldAccessDialog({ row }: { row: Record<string, unkn
                 <EmbeddedDataTable
                   backendId="permission-condition"
                   fixedClientCondition={`PC.fieldAccessId = "${escapeConditionLiteral(fieldAccessId)}"`}
+                  renderCreateDialog={(onCreated) => (
+                    <CreatePermissionConditionDialog
+                      fieldAccessId={fieldAccessId}
+                      tableName={tableName}
+                      fieldName={fieldName}
+                      onCreated={onCreated}
+                    />
+                  )}
+                  renderUpdateDialog={(row, onUpdated) => (
+                    <div className="flex items-center gap-1.5">
+                      <UpdatePermissionConditionDialog
+                        row={row}
+                        tableName={tableName}
+                        fieldName={fieldName}
+                        onUpdated={onUpdated}
+                      />
+                      <DeletePermissionConditionButton row={row} onDeleted={onUpdated} />
+                    </div>
+                  )}
                 />
               </div>
             )

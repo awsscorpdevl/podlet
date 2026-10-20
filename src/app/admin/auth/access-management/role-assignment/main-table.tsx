@@ -130,6 +130,7 @@ export function MainTable({
                         <Button
                           size="sm"
                           variant="outline"
+                          nativeButton={false}
                           render={<Link href={`/admin/auth/access-management/role-assignment/${rowValue}`} />}
                         >
                           <ShieldCheck aria-hidden className="size-3.5" />

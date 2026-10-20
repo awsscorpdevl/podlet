@@ -105,6 +105,8 @@ export function EmbeddedDataTable({
   referenceField,
   selection,
   fixedClientCondition,
+  createInitialValues,
+  renderCreateDialog,
   renderUpdateDialog,
   inlineEditable,
   renderRowExpansion,
@@ -113,6 +115,20 @@ export function EmbeddedDataTable({
   referenceField?: string
   selection?: EmbeddedTableSelection
   fixedClientCondition?: string
+  // Passed straight through to CreateRecordDialog's own "initialValues" -
+  // this table's own scoping condition (above) only ever restricts what
+  // it READS, it says nothing about what a new row's own Create dialog
+  // should pre-fill, so a caller that scopes "fixedClientCondition" to
+  // one parent row's id almost always wants this set to that same id too
+  // (see table-access-field-access-dialog.tsx's own two nested tables).
+  createInitialValues?: Record<string, string>
+  // Overrides the default trailing CreateRecordDialog entirely, same
+  // "swap the whole dialog" shape as renderUpdateDialog below - for when
+  // a plain per-column form isn't enough (e.g. PermissionCondition's own
+  // "filterValue" only makes sense picked from the TARGET table/field's
+  // real distinct values, not typed blind - see
+  // CreatePermissionConditionDialog).
+  renderCreateDialog?: (onCreated: () => void) => React.ReactNode
   // Overrides the default trailing-column UpdateRecordDialog per row
   // (e.g. the per-role-assignment permissions page's own table-access
   // list swaps in a "Field Access" drill-down button instead, since its
@@ -316,7 +332,11 @@ export function EmbeddedDataTable({
             Search
           </button>
         </form>
-        <CreateRecordDialog backendId={backendId} onCreated={refetchRows} />
+        {renderCreateDialog ? (
+          renderCreateDialog(refetchRows)
+        ) : (
+          <CreateRecordDialog backendId={backendId} onCreated={refetchRows} initialValues={createInitialValues} />
+        )}
       </div>
 
       <div className="min-h-70 flex-1 overflow-auto rounded-xl border border-admin-border bg-admin-surface">

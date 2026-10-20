@@ -23,10 +23,25 @@ import { ForeignKeyPickerDialog } from "./foreign-key-picker-dialog"
 // second, stacked dialog browsing the REFERENCED chunk's own table);
 // picking a row there closes it and fills this field with that row's
 // own referenced value.
-export function CreateRecordDialog({ backendId, onCreated }: { backendId: string; onCreated?: () => void }) {
+export function CreateRecordDialog({
+  backendId,
+  onCreated,
+  initialValues,
+}: {
+  backendId: string
+  onCreated?: () => void
+  // Pre-fills one or more fields the moment the dialog opens - e.g. the
+  // per-role-assignment permissions page's own nested FieldAccess/
+  // PermissionCondition lists already know their own parent row's id
+  // (tableAccessId/fieldAccessId), so there's no reason to make the user
+  // paste it in by hand. Still a plain editable field afterward (a
+  // foreign key one can still be changed via its own picker), not a
+  // locked value - this only saves the one most-common case.
+  initialValues?: Record<string, string>
+}) {
   const router = useRouter()
   const [open, setOpen] = useState(false)
-  const [values, setValues] = useState<Record<string, string>>({})
+  const [values, setValues] = useState<Record<string, string>>(initialValues ?? {})
   const [fkField, setFkField] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -42,7 +57,7 @@ export function CreateRecordDialog({ backendId, onCreated }: { backendId: string
   function handleOpenChange(next: boolean) {
     setOpen(next)
     if (next) {
-      setValues({})
+      setValues(initialValues ?? {})
       setError(null)
       setFkField(null)
     }

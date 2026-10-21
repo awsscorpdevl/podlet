@@ -25,7 +25,7 @@ export interface ChunkColumnMetadata {
 // create/delete on this chunk as a whole, and read/update per field -
 // mirrors permission-guard.ts's own PermissionSummary shape, kept as a
 // separate copy here rather than importing it since that file is
-// server-only (@/app/api/data/permission-db).
+// server-only (@/lib/compiler/permission-guard).
 export interface ChunkFieldPermission {
   field: string
   canRead: boolean

@@ -1,4 +1,3 @@
-import { permissionDb, type PermissionRecord } from "@/app/api/data/permission-db"
 import type { ResourceTableMetadata } from "@/app/api/dynamic-api/[backendId]/route"
 
 export interface SortField {
@@ -6,8 +5,25 @@ export interface SortField {
   direction: string
 }
 
-function findPermission(chunkId: string, userId: string): PermissionRecord | undefined {
-  return permissionDb.records.find((record) => record.chunkId === chunkId && record.userId === userId)
+// Was permission-db.ts's own static, hardcoded, single-demo-user table -
+// now built live, per request, from a user's own RoleAssignment ->
+// TableAccess -> FieldAccess rows (see live-permission.ts's own
+// fetchPermissionRecord). Kept as the exact same shape so nothing below
+// has to change how it READS a record, only where route.ts gets one from
+// before calling in here. "field" is "alias.column" (e.g. "U.email"),
+// matching "permittedFields"'s own alias-qualified column refs.
+export interface FieldPermission {
+  field: string
+  canRead: boolean
+  canUpdate: boolean
+}
+
+export interface PermissionRecord {
+  chunkId: string
+  userId: string
+  canCreate: boolean
+  canDelete: boolean
+  fields: FieldPermission[]
 }
 
 // The one precedence rule every capability check (coarse create/
@@ -223,10 +239,14 @@ export function applyInputTypeGuard(
   userId: string,
   isOwner: boolean,
   metadata: ResourceTableMetadata | undefined,
+  // Fetched live by route.ts (live-permission.ts's own
+  // fetchPermissionRecord) before this is ever called - this function
+  // itself does no DB/IO of its own, same as before, just reads whatever
+  // record the caller already resolved instead of looking one up in a
+  // static table.
+  record: PermissionRecord | undefined,
   requiredCapabilities?: ("canCreate" | "canRead" | "canUpdate" | "canDelete" | "none")[]
 ): Record<string, unknown> {
-  const record = findPermission(chunkId, userId)
-
   // An owner is immune to there being no PermissionRecord at all - a
   // normal user with none still gets the chunk hidden outright (fail
   // closed), same as before this precedence rule existed.
@@ -460,7 +480,7 @@ export function applyInputTypeGuard(
 
 // FieldPermission.field is stored "alias.column" (matches the exact
 // shape "permittedFields" already needs for its own alias-qualified
-// column refs - see permission-db.ts's own comment). CREATE/UPDATE's
+// column refs - see FieldPermission's own comment above). CREATE/UPDATE's
 // "field:value" DSL never uses that shape though - those field names
 // resolve straight to a chunk's own "{{name}}" variables, which can't
 // contain a "." - so they're always bare column names. This strips the
@@ -500,9 +520,11 @@ export function getPermissionSummary(
   chunkId: string,
   userId: string,
   isOwner: boolean,
-  metadata: ResourceTableMetadata | undefined
+  metadata: ResourceTableMetadata | undefined,
+  // Fetched live by route.ts before this is called - see
+  // applyInputTypeGuard's own comment on "record".
+  record: PermissionRecord | undefined
 ): PermissionSummary {
-  const record = findPermission(chunkId, userId)
   if (!record && !isOwner) {
     throw new Error(`permission guard: no permission record for user "${userId}" on chunk "${chunkId}"`)
   }

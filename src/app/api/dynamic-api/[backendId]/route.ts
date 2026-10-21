@@ -1,6 +1,7 @@
 import { cookies } from "next/headers"
 import { NextRequest, NextResponse } from "next/server"
 import { applyInputTypeGuard, getPermissionSummary, type FieldDefinition } from "@/lib/compiler/permission-guard"
+import { fetchPermissionRecord } from "@/lib/compiler/live-permission"
 import { compileRawSql } from "@/lib/compiler/raw-sql-compiler"
 import { getPool } from "@/lib/db/pool"
 import { SESSION_COOKIE_NAME, SessionStoreUnavailableError, getSession } from "@/lib/auth/session"
@@ -105,7 +106,7 @@ export interface ResourceColumnMetadata {
   backendChunkReferenceField?: string
   // The chunk's own authored word on this column's permission, meant
   // to win over whatever the per-user PermissionRecord says (see
-  // permission-db.ts's own FieldPermission) when the two contradict -
+  // permission-guard.ts's own FieldPermission) when the two contradict -
   // some things are decided at the architecture level (this column is
   // always/never readable, full stop) and can't be expressed as a per-
   // user grant/deny. Only the properties actually set here override;
@@ -166,21 +167,30 @@ export interface ResourceDefinition {
 // just against a fetched list instead of a hardcoded one.
 const ORCHESTRATION_BACKEND_URL = process.env.ORCHESTRATION_BACKEND_URL ?? "http://localhost:8001"
 
-// TEMPORARY: while iterating on a pipeline/request-shape change, a
-// chunk in STATIC_CHUNKS (see ./static-chunk.ts) is served from this
-// in-repo copy instead of a live orchestration-backend fetch - no DB
-// write, no regenerate-fundamental-chunks run, just edit the file and
-// reload. Once the change is settled, port it into orchestration-
-// backend's own template (backend-chunk-sync.service.ts/seed-backend-
-// chunks.ts) and remove the entry here.
-async function fetchResource(backendId: string): Promise<ResourceDefinition | undefined> {
-
+// Every resource definition in one fetch - both the one this request is
+// actually about AND (see GET/POST below) role-assignment's own
+// "permission-record" query, which live-permission.ts needs to compute
+// the caller's live PermissionRecord. One fetch serves both lookups
+// instead of two, since orchestration-backend already hands back the
+// whole list regardless of how many of them get used.
+async function fetchAllResources(): Promise<ResourceDefinition[]> {
   const res = await fetch(`${ORCHESTRATION_BACKEND_URL}/backend-chunks`, { cache: "no-store" })
   if (!res.ok) {
     throw new Error(`orchestration-backend: failed to fetch backend chunks (${res.status})`)
   }
   const body = (await res.json()) as { data: ResourceDefinition[] }
-  return body.data.find((resource) => resource.id === backendId)
+  return body.data
+}
+
+// role-assignment's own "permission-record" query (see orchestration-
+// backend's buildRoleAssignmentPermissionQuery) - the SQL that computes
+// a user's live PermissionRecord lives in the chunk, same as every other
+// query in this app, not hand-written in application code. Looked up
+// from an already-fetched resource list (not its own separate fetch) so
+// computing permissions for, say, a "user" request doesn't cost a
+// second round-trip to orchestration-backend on top of the first.
+function findPermissionRecordQuery(resources: ResourceDefinition[]): ResourceQuery | undefined {
+  return resources.find((resource) => resource.id === "role-assignment")?.queries.find((query) => query.requestName === "permission-record")
 }
 
 // The one place in this route that resolves WHO is calling - every
@@ -246,7 +256,8 @@ export async function runRawPipeline(
 export async function GET(_request: NextRequest, { params }: { params: Promise<{ backendId: string }> }) {
   const { backendId } = await params
 
-  const resource = await fetchResource(backendId)
+  const resources = await fetchAllResources()
+  const resource = resources.find((r) => r.id === backendId)
   if (!resource) {
     return NextResponse.json({ error: `No backend found for id "${backendId}"` }, { status: 404 })
   }
@@ -258,7 +269,17 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
   }
 
   try {
-    const permissions = getPermissionSummary(backendId, session.userId, session.isOwner, resource.metadata)
+    const record = resource.metadata
+      ? await fetchPermissionRecord(
+          getPool(),
+          session.userId,
+          backendId,
+          resource.metadata.table,
+          resource.metadata.alias,
+          findPermissionRecordQuery(resources)
+        )
+      : undefined
+    const permissions = getPermissionSummary(backendId, session.userId, session.isOwner, resource.metadata, record)
     return NextResponse.json({ id: resource.id, metadata: resource.metadata ?? null, permissions })
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "Request failed" }, { status: 400 })
@@ -278,7 +299,8 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
 export async function POST(request: NextRequest, { params }: { params: Promise<{ backendId: string }> }) {
   const { backendId } = await params
 
-  const resource = await fetchResource(backendId)
+  const resources = await fetchAllResources()
+  const resource = resources.find((r) => r.id === backendId)
   if (!resource) {
     return NextResponse.json({ error: `No backend found for id "${backendId}"` }, { status: 404 })
   }
@@ -322,6 +344,16 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     // with no inputType gets back an empty systemContext, so its own
     // "rawPipeline"'s required "{{name}}"s fail loudly at compile time
     // instead of silently running with the wrong data.
+    const record = resource.metadata
+      ? await fetchPermissionRecord(
+          getPool(),
+          session.userId,
+          backendId,
+          resource.metadata.table,
+          resource.metadata.alias,
+          findPermissionRecordQuery(resources)
+        )
+      : undefined
     const systemContext = applyInputTypeGuard(
       backendId,
       requestName,
@@ -330,6 +362,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       session.userId,
       session.isOwner,
       resource.metadata,
+      record,
       query?.requiredCapabilities
     )
 

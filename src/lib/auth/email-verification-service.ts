@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto"
 import { UserOtpQuery } from "../db-query/user-otp-query"
 import { UserQuery } from "../db-query/user-query"
 import { sendEmailVerificationOtp } from "../email/send-otp-email"
@@ -88,7 +87,7 @@ export async function resendEmailOtp(email: string): Promise<ResendOtpResult> {
   const expiresAt = new Date(sentAt.getTime() + OTP_TTL_MS)
 
   await sendEmailVerificationOtp(user.email, otp)
-  await userOtpQuery.upsert({ id: randomUUID(), userId: user.id, purpose: PURPOSE, otpHash, expiresAt, sentAt })
+  await userOtpQuery.upsert({ userId: user.id, purpose: PURPOSE, otpHash, expiresAt, sentAt })
 
   return { sent: true, otpTiming: getOtpTimingMeta(sentAt, expiresAt, OTP_RESEND_COOLDOWN_MS) }
 }

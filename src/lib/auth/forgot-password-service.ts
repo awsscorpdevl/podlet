@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { UserOtpQuery } from "../db-query/user-otp-query"
 import { UserQuery } from "../db-query/user-query"
 import { UserResetTokenQuery } from "../db-query/user-reset-token-query"
@@ -38,7 +38,7 @@ async function sendResetOtp(userId: string, email: string): Promise<OtpTiming> {
   const expiresAt = new Date(sentAt.getTime() + OTP_TTL_MS)
 
   await sendPasswordResetOtp(email, otp)
-  await userOtpQuery.upsert({ id: randomUUID(), userId, purpose: PURPOSE, otpHash, expiresAt, sentAt })
+  await userOtpQuery.upsert({ userId, purpose: PURPOSE, otpHash, expiresAt, sentAt })
 
   return getOtpTimingMeta(sentAt, expiresAt, OTP_RESEND_COOLDOWN_MS)
 }
@@ -110,7 +110,7 @@ export async function verifyForgotPasswordOtp(
   const expiresAt = new Date(Date.now() + RESET_TOKEN_TTL_MS)
 
   await userOtpQuery.deleteById(record.id)
-  await userResetTokenQuery.upsert({ id: randomUUID(), userId: user.id, purpose: PURPOSE, tokenHash, expiresAt })
+  await userResetTokenQuery.upsert({ userId: user.id, purpose: PURPOSE, tokenHash, expiresAt })
 
   return { resetToken }
 }

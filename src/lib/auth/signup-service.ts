@@ -74,7 +74,6 @@ export async function signUp(input: SignUpInput): Promise<SignUpResult> {
   const user: DbUser = existing
     ? await userQuery.updateForSignupRetry(existing.id, { passwordHash, firstName, lastName, userAccountType })
     : await userQuery.create({
-        id: randomUUID(),
         uid: randomUUID(),
         email,
         username: await generateUniqueUsername(firstName),
@@ -91,7 +90,6 @@ export async function signUp(input: SignUpInput): Promise<SignUpResult> {
   const expiresAt = new Date(sentAt.getTime() + OTP_TTL_MS)
 
   await userOtpQuery.upsert({
-    id: randomUUID(),
     userId: user.id,
     purpose: EMAIL_VERIFICATION_PURPOSE,
     otpHash,

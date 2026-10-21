@@ -65,8 +65,10 @@ export class UserOtpQuery {
   // local OS timezone (not UTC) when the target is a "timestamp without
   // time zone" column, which would drift against the fixed OID 1114
   // parser in ../db/pool.ts on the way back out.
+  // "id" is never in the INSERT below - same reasoning as UserQuery's own
+  // create() - the column has its own DB-side generated default now, and
+  // an explicit value would always override it.
   async upsert(input: {
-    id: string
     userId: string
     purpose: string
     otpHash: string
@@ -87,9 +89,9 @@ export class UserOtpQuery {
     }
     await this.pool.query(
       `INSERT INTO ${this.table()}
-         (${this.col("id")}, ${this.col("userId")}, ${this.col("purpose")}, ${this.col("otpHash")}, ${this.col("expiresAt")}, ${this.col("sentAt")}, ${this.col("attempts")}, ${this.col("createdAt")}, ${this.col("updatedAt")})
-       VALUES ($1, $2, $3, $4, $5, $6, 0, now(), now())`,
-      [input.id, input.userId, input.purpose, input.otpHash, expiresAt, sentAt]
+         (${this.col("userId")}, ${this.col("purpose")}, ${this.col("otpHash")}, ${this.col("expiresAt")}, ${this.col("sentAt")}, ${this.col("attempts")}, ${this.col("createdAt")}, ${this.col("updatedAt")})
+       VALUES ($1, $2, $3, $4, $5, 0, now(), now())`,
+      [input.userId, input.purpose, input.otpHash, expiresAt, sentAt]
     )
   }
 

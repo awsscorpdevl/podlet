@@ -63,7 +63,6 @@ const COLUMNS = {
 type UserColumn = keyof typeof COLUMNS
 
 export interface CreateUserInput {
-  id: string
   uid: string
   email: string
   username: string
@@ -131,14 +130,19 @@ export class UserQuery {
     return (result.rowCount ?? 0) > 0
   }
 
+  // "id" is never in this list - the column has its own DB-side default
+  // now (a prefixed, incrementing sequence - see orchestration-backend's
+  // ClientTableSyncService and this table's own auth-schema template),
+  // and an explicit value here would always win over that default
+  // regardless of what it is. "RETURNING *" is what hands the generated
+  // id back to the caller instead.
   async create(input: CreateUserInput): Promise<DbUser> {
     const result = await this.pool.query<DbUser>(
       `INSERT INTO ${this.table()}
-         (${this.col("id")}, ${this.col("uid")}, ${this.col("email")}, ${this.col("username")}, ${this.col("passwordHash")}, ${this.col("firstName")}, ${this.col("lastName")}, ${this.col("status")}, ${this.col("userAccountType")}, ${this.col("isEmailVerified")}, ${this.col("createdAt")}, ${this.col("updatedAt")})
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, false, now(), now())
+         (${this.col("uid")}, ${this.col("email")}, ${this.col("username")}, ${this.col("passwordHash")}, ${this.col("firstName")}, ${this.col("lastName")}, ${this.col("status")}, ${this.col("userAccountType")}, ${this.col("isEmailVerified")}, ${this.col("createdAt")}, ${this.col("updatedAt")})
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, false, now(), now())
        RETURNING *`,
       [
-        input.id,
         input.uid,
         UserQuery.normalizeEmail(input.email),
         input.username,

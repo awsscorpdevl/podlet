@@ -339,6 +339,19 @@ export function compileRawSql(
       continue
     }
 
+    // A "ROW_LIST"'s already-cleaned rows (see permission-guard.ts's own
+    // "ROW_LIST" case) - bound as ONE jsonb parameter, for the query to
+    // unpack itself (e.g. jsonb_to_recordset({{rows}})). Left as a plain
+    // JS array, pg would send it as a Postgres array literal instead.
+    if (definition?.type === "ROW_LIST") {
+      if (!Array.isArray(value)) {
+        throw new Error(`raw-sql-compiler: "${name}" must resolve to an array (got ${typeof value})`)
+      }
+      params.push(JSON.stringify(value))
+      result = result.replaceAll(`{{${name}}}`, `$${params.length}::jsonb`)
+      continue
+    }
+
     // A plain scalar value - bound as a real parameter.
     params.push(value)
     result = result.replaceAll(`{{${name}}}`, `$${params.length}`)

@@ -1,6 +1,12 @@
 import { cookies } from "next/headers"
 import { NextRequest, NextResponse } from "next/server"
-import { applyInputTypeGuard, getPermissionSummary, type FieldDefinition } from "@/lib/compiler/permission-guard"
+import {
+  RowListValidationError,
+  applyInputTypeGuard,
+  effectiveMaxItems,
+  getPermissionSummary,
+  type FieldDefinition,
+} from "@/lib/compiler/permission-guard"
 import { fetchPermissionRecord } from "@/lib/compiler/live-permission"
 import { compileRawSql } from "@/lib/compiler/raw-sql-compiler"
 import { getPool } from "@/lib/db/pool"
@@ -152,7 +158,10 @@ export interface ResourceTableMetadata {
 export interface ResourceDefinition {
   id: string
   version?: number
-  tableType: "derived" | "fundamental"
+  // "system" - one of the platform's own tables (e.g. "User",
+  // "RoleAssignment"); "user" - everything else, e.g. "Students". See
+  // orchestration-backend's BackendChunkSyncService.SYSTEM_TABLES.
+  tableType: "system" | "user"
   metadata?: ResourceTableMetadata
   queries: ResourceQuery[]
 }
@@ -237,6 +246,31 @@ export async function runRawPipeline(
   return results
 }
 
+// What a bulk-upload UI needs to know about this resource's own
+// "bulk-create" query, read straight off its "ROW_LIST" entry: which body
+// field carries the rows, the columns a sheet must have (every itemField
+// the client actually supplies - one with an actionBeforeSetValue, e.g.
+// "createdAt", is server-set, so it's left out), and the row cap the
+// guard will enforce. null when the resource has no such query.
+export interface BulkCreateDescription {
+  field: string
+  columns: string[]
+  maxItems: number
+}
+
+function describeBulkCreate(resource: ResourceDefinition): BulkCreateDescription | null {
+  const query = resource.queries.find((q) => q.requestName === "bulk-create")
+  const entry = Object.entries(query?.inputType ?? {}).find(([, definition]) => definition.type === "ROW_LIST")
+  if (!entry) {
+    return null
+  }
+  const [field, definition] = entry
+  const columns = Object.entries(definition.itemFields ?? {})
+    .filter(([, itemDefinition]) => !itemDefinition.actionBeforeSetValue)
+    .map(([key]) => key)
+  return columns.length > 0 ? { field, columns, maxItems: effectiveMaxItems(definition) } : null
+}
+
 // GET is only ever "meta" now - the resource's own declared "metadata"
 // (table/alias/columns, each with dataType/keyType/backendChunkReference
 // - see ResourceTableMetadata), returned straight from what
@@ -280,7 +314,13 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
         )
       : undefined
     const permissions = getPermissionSummary(backendId, session.userId, session.isOwner, resource.metadata, record)
-    return NextResponse.json({ id: resource.id, metadata: resource.metadata ?? null, permissions })
+    return NextResponse.json({
+      id: resource.id,
+      tableType: resource.tableType,
+      metadata: resource.metadata ?? null,
+      permissions,
+      bulkCreate: describeBulkCreate(resource),
+    })
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "Request failed" }, { status: 400 })
   }
@@ -374,6 +414,11 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const results = await runRawPipeline(query.rawPipeline, query.inputType, systemContext)
     return NextResponse.json(results)
   } catch (error) {
+    // A "ROW_LIST" (bulk create) with bad rows - every problem found, not
+    // just the first, so an upload preview can highlight each one.
+    if (error instanceof RowListValidationError) {
+      return NextResponse.json({ error: error.message, field: error.field, rowErrors: error.rowErrors }, { status: 422 })
+    }
     return NextResponse.json({ error: error instanceof Error ? error.message : "Request failed" }, { status: 400 })
   }
 }

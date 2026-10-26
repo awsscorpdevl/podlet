@@ -9,6 +9,7 @@ import { useDeleteSelection } from "./use-delete-selection"
 import { UniqueFieldDropdown } from "./unique-field-dropdown"
 import { SearchBox } from "./search-box"
 import { CreateRecordDialog } from "./create-record-dialog"
+import { BulkCreateDialog } from "./bulk-create-dialog"
 import { UpdateRecordDialog } from "./update-record-dialog"
 import { Button } from "@/components/ui/button"
 import {
@@ -77,6 +78,7 @@ export function MainTable({
               {`Delete${checkedValues.size > 0 ? ` (${checkedValues.size})` : ""}`}
             </Button>
           )}
+          <BulkCreateDialog backendId={backendId} />
           <CreateRecordDialog backendId={backendId} />
         </div>
       </div>

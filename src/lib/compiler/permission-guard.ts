@@ -147,7 +147,10 @@ export type FieldSource = "client" | "system"
 // for a coarse canCreate/canDelete gate or a per-field canUpdate check -
 // those are requestName-level concerns (see applyInputTypeGuard's own
 // "create"/"update" handling), not field shapes.
-export type FieldType = "FIELD_LIST" | "CONDITION" | "SORTING" | "SORTING_LIST" | "PAGE" | "INTEGER" | "TEXT" | "TEXT_LIST" | "FIELD"
+// "ROW_LIST" is a list of whole rows (bulk create) - each row is checked
+// field-by-field against the definition's own "itemFields", exactly the
+// way a single "create" checks its own top-level "TEXT" fields.
+export type FieldType = "FIELD_LIST" | "CONDITION" | "SORTING" | "SORTING_LIST" | "PAGE" | "INTEGER" | "TEXT" | "TEXT_LIST" | "FIELD" | "ROW_LIST"
 
 // A "TEXT"+"client" field can declare one of these to take itself out
 // of the client's hands entirely, regardless of what's sent (or not
@@ -181,6 +184,60 @@ export interface FieldDefinition {
   // + not required is silently skipped (partial update).
   required?: boolean
   actionBeforeSetValue?: FieldAction
+  // "ROW_LIST" only. "itemFields" is one row's own field rules - the same
+  // shape as a single "create"'s own top-level inputType ("TEXT" entries
+  // only, for now); any key a row sends that isn't listed here is dropped.
+  // "maxItems" is authored on the query, never client-supplied - absent
+  // falls back to DEFAULT_ROW_LIST_MAX_ITEMS, and it's always capped at
+  // HARD_ROW_LIST_MAX_ITEMS regardless of what the query says.
+  itemFields?: Record<string, FieldDefinition>
+  maxItems?: number
+}
+
+const DEFAULT_ROW_LIST_MAX_ITEMS = 500
+const HARD_ROW_LIST_MAX_ITEMS = 5000
+
+// The real row cap for one "ROW_LIST" - shared with route.ts's GET, so a
+// frontend is told the exact same limit this guard will enforce.
+export function effectiveMaxItems(definition: FieldDefinition): number {
+  return Math.min(definition.maxItems ?? DEFAULT_ROW_LIST_MAX_ITEMS, HARD_ROW_LIST_MAX_ITEMS)
+}
+
+export interface RowError {
+  row: number
+  field: string
+  error: string
+}
+
+// Thrown (instead of a plain Error) when a "ROW_LIST" has one or more bad
+// rows - carries every problem found, not just the first, so route.ts can
+// hand the whole list back for an upload preview to highlight.
+export class RowListValidationError extends Error {
+  constructor(
+    public readonly field: string,
+    public readonly rowErrors: RowError[]
+  ) {
+    super(`permission guard: "${field}" has ${rowErrors.length} invalid row(s)`)
+  }
+}
+
+// One "TEXT"+"client" field's outcome - shared by a top-level "TEXT"
+// entry and every "ROW_LIST" row's own fields, so a bulk row can never be
+// checked differently from a single create. Neither action looks at
+// "requested" at all, by design - the whole point is that the client's
+// own value (sent or not) never decides this field's outcome, so
+// "required" is moot too.
+function resolveTextField(definition: FieldDefinition, requested: unknown): { value?: string; missingRequired?: boolean } {
+  if (definition.actionBeforeSetValue === "SET_SYSTEM_CURRENT_TIMESTAMPZ") {
+    return { value: new Date().toISOString() }
+  }
+  if (definition.actionBeforeSetValue === "DROP_USER_VALUE") {
+    return {}
+  }
+  if (typeof requested !== "string") {
+    return { missingRequired: Boolean(definition.required) }
+  }
+  return { value: requested }
 }
 
 // Walks a query's own inputType entries by their own declared key (the
@@ -409,24 +466,64 @@ export function applyInputTypeGuard(
         if (definition.source !== "client") {
           continue
         }
-        // Neither action looks at "raw[key]" at all, by design - the
-        // whole point is that the client's own value (sent or not) never
-        // decides this field's outcome, so "required" is moot too.
-        if (definition.actionBeforeSetValue === "SET_SYSTEM_CURRENT_TIMESTAMPZ") {
-          systemContext[systemContextKey] = new Date().toISOString()
-          continue
+        const resolved = resolveTextField(definition, raw[key])
+        if (resolved.missingRequired) {
+          throw new Error(`permission guard: "${requestName}" requires "${key}"`)
         }
-        if (definition.actionBeforeSetValue === "DROP_USER_VALUE") {
+        if (typeof resolved.value !== "undefined") {
+          systemContext[systemContextKey] = resolved.value
+        }
+        continue
+      }
+      case "ROW_LIST": {
+        if (definition.source !== "client") {
           continue
         }
         const requested = raw[key]
-        if (typeof requested !== "string") {
+        if (!Array.isArray(requested) || requested.length === 0) {
           if (definition.required) {
             throw new Error(`permission guard: "${requestName}" requires "${key}"`)
           }
           continue
         }
-        systemContext[systemContextKey] = requested
+        const maxItems = effectiveMaxItems(definition)
+        if (requested.length > maxItems) {
+          throw new Error(`permission guard: "${key}" has ${requested.length} rows, max is ${maxItems}`)
+        }
+        const itemEntries = Object.entries(definition.itemFields ?? {})
+        if (itemEntries.length === 0) {
+          throw new Error(`permission guard: "${key}" is a ROW_LIST with no "itemFields"`)
+        }
+
+        // Only the keys listed in "itemFields" are ever copied into a
+        // cleaned row - anything else a row sends is dropped, so a row
+        // can't write a column the query never declared.
+        const rowErrors: RowError[] = []
+        const cleanedRows = requested.map((row, rowIndex) => {
+          const cleaned: Record<string, string> = {}
+          if (typeof row !== "object" || row === null || Array.isArray(row)) {
+            rowErrors.push({ row: rowIndex, field: "*", error: "row must be an object" })
+            return cleaned
+          }
+          for (const [itemKey, itemDefinition] of itemEntries) {
+            if (itemDefinition.type !== "TEXT") {
+              throw new Error(`permission guard: "${key}.${itemKey}" - ROW_LIST itemFields only support "TEXT"`)
+            }
+            const resolved = resolveTextField(itemDefinition, (row as Record<string, unknown>)[itemKey])
+            if (resolved.missingRequired) {
+              rowErrors.push({ row: rowIndex, field: itemKey, error: "required" })
+              continue
+            }
+            if (typeof resolved.value !== "undefined") {
+              cleaned[systemContextKeyFor(itemDefinition)] = resolved.value
+            }
+          }
+          return cleaned
+        })
+        if (rowErrors.length > 0) {
+          throw new RowListValidationError(key, rowErrors)
+        }
+        systemContext[systemContextKey] = cleanedRows
         continue
       }
       case "TEXT_LIST": {

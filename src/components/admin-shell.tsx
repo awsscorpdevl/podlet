@@ -38,7 +38,7 @@ export async function AdminShell({ children }: { children: React.ReactNode }) {
 
   return (
     <SidebarProvider>
-      <AppSidebar email={session.email} />
+      <AppSidebar email={session.email} isOwner={session.userAccountType === "owner"} />
       {/* SidebarProvider's own wrapper is a row flex container (sidebar
           beside this inset) - as a plain flex-1 row item, SidebarInset
           would default to min-width:auto and stretch to fit a wide

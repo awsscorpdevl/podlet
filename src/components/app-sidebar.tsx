@@ -34,13 +34,17 @@ const TEAM_TABLES = [
   { title: "Users", url: "/admin/dashboard/table/user" },
   { title: "Roles", url: "/admin/dashboard/table/roles" },
   { title: "Role Assignments", url: "/admin/auth/access-management/role-assignment" },
-  { title: "Permission Conditions", url: "/admin/auth/access-management/permission-condition" },
 ]
 
+// "Team" (who-can-access-what) is only offered to the account owner -
+// a member just doesn't see the group. Hiding it here is navigation only,
+// not access control: each table route still enforces the caller's own
+// permissions server-side (see dynamic-api's permission guard).
 export function AppSidebar({
   email,
+  isOwner,
   ...props
-}: { email: string } & React.ComponentProps<typeof Sidebar>) {
+}: { email: string; isOwner: boolean } & React.ComponentProps<typeof Sidebar>) {
   return (
     <Sidebar collapsible="icon" {...props}>
       <SidebarHeader>
@@ -70,13 +74,17 @@ export function AppSidebar({
         </SidebarGroup>
         <NavMain
           items={[
-            {
-              title: "Team",
-              url: "#",
-              icon: <UsersIcon />,
-              isActive: true,
-              items: TEAM_TABLES,
-            },
+            ...(isOwner
+              ? [
+                  {
+                    title: "Team",
+                    url: "#",
+                    icon: <UsersIcon />,
+                    isActive: true,
+                    items: TEAM_TABLES,
+                  },
+                ]
+              : []),
             {
               title: "Tables",
               url: "#",

@@ -38,11 +38,24 @@ export interface ChunkPermissions {
   fields: ChunkFieldPermission[]
 }
 
+// Mirrors route.ts's own BulkCreateDescription - kept as a separate copy
+// for the same server-only reason as ChunkPermissions above.
+export interface ChunkBulkCreate {
+  field: string
+  columns: string[]
+  maxItems: number
+}
+
 export interface ChunkMetadata {
   table: string
   alias: string
   columns: ChunkColumnMetadata[]
   permissions?: ChunkPermissions
+  // "system" (a platform table, e.g. "User") or "user" (a tenant's own,
+  // e.g. "Students") - see orchestration-backend's SYSTEM_TABLES.
+  tableType?: "system" | "user"
+  // null when the chunk has no "bulk-create" query at all.
+  bulkCreate?: ChunkBulkCreate | null
 }
 
 // A row's own keys are "alias.column" (see EmbeddedDataTable/MainTable's
@@ -65,5 +78,5 @@ export async function fetchChunkMetadata(backendId: string): Promise<ChunkMetada
   if (!body.metadata) {
     return null
   }
-  return { ...body.metadata, permissions: body.permissions }
+  return { ...body.metadata, permissions: body.permissions, tableType: body.tableType, bulkCreate: body.bulkCreate }
 }

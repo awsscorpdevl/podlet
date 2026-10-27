@@ -11,14 +11,39 @@ async function loadExcelJs() {
   return (await import("exceljs")).default
 }
 
+// column -> its Postgres data type (the chunk's own metadata.columns
+// dataType, e.g. "date", "timestamp with time zone") - only date/time
+// columns get special handling below; anything absent is plain text.
+export type ColumnDataTypes = Record<string, string>
+
+function isDateColumn(dataType: string | undefined): boolean {
+  return dataType === "date"
+}
+
+function isTimestampColumn(dataType: string | undefined): boolean {
+  return dataType === "timestamp with time zone" || dataType === "timestamp without time zone"
+}
+
 // One header row, in exactly the order "columns" lists them (the
 // resource's own bulk-create itemFields) - parseBulkSheet checks an
 // uploaded sheet against this same list, so the template is the contract.
-export async function downloadBulkTemplate(backendId: string, columns: string[]): Promise<void> {
+// Date/timestamp columns are pre-formatted day-first, so a date typed into
+// the template is stored by Excel as a real date, not text.
+export async function downloadBulkTemplate(
+  backendId: string,
+  columns: string[],
+  dataTypes: ColumnDataTypes = {}
+): Promise<void> {
   const ExcelJS = await loadExcelJs()
   const workbook = new ExcelJS.Workbook()
   const sheet = workbook.addWorksheet(backendId.slice(0, 31))
-  sheet.columns = columns.map((column) => ({ header: column, key: column, width: Math.max(16, column.length + 4) }))
+  sheet.columns = columns.map((column) => ({
+    header: column,
+    key: column,
+    width: Math.max(16, column.length + 4),
+    ...(isDateColumn(dataTypes[column]) ? { style: { numFmt: "dd-mm-yyyy" } } : {}),
+    ...(isTimestampColumn(dataTypes[column]) ? { style: { numFmt: "dd-mm-yyyy hh:mm" } } : {}),
+  }))
   sheet.getRow(HEADER_ROW).font = { bold: true }
   sheet.views = [{ state: "frozen", ySplit: HEADER_ROW }]
 
@@ -52,6 +77,54 @@ function cellToString(value: CellValue): string {
   return String(value).trim()
 }
 
+const pad2 = (value: number) => String(value).padStart(2, "0")
+
+// A real calendar date (rejects e.g. 31-02-2022), checked by round-tripping
+// through Date.UTC rather than trusting the numbers on their own.
+function isRealDate(year: number, month: number, day: number): boolean {
+  const date = new Date(Date.UTC(year, month - 1, day))
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+}
+
+const ISO_DATE = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?)?$/
+const DAY_FIRST_DATE = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/
+
+// A date/timestamp cell's value, rewritten as ISO ("2022-01-26", or
+// "2022-01-26T10:30:00" for a timestamp) - the one format Postgres reads
+// the same way regardless of its own DateStyle setting. Accepts a real
+// Excel date cell (already ISO by now, see cellToString), ISO text, or
+// day-first text with "-", "/" or "." (26-01-2022, 26/01/2022) - never
+// month-first, so "02-01-2022" is always 2 January. null if it isn't a
+// real date in any of those shapes.
+function normalizeDateValue(raw: string, dateOnly: boolean): string | null {
+  const iso = raw.match(ISO_DATE)
+  const dayFirst = iso ? null : raw.match(DAY_FIRST_DATE)
+  const match = iso ?? dayFirst
+  if (!match) {
+    return null
+  }
+  const [year, month, day] = iso
+    ? [Number(match[1]), Number(match[2]), Number(match[3])]
+    : [Number(match[3]), Number(match[2]), Number(match[1])]
+  if (!isRealDate(year, month, day)) {
+    return null
+  }
+  const datePart = `${year}-${pad2(month)}-${pad2(day)}`
+  if (dateOnly) {
+    return datePart
+  }
+  // A real Excel date cell (or ISO text with its own offset) is kept as
+  // the exact instant it already names.
+  if (iso && iso[7]) {
+    return raw
+  }
+  const [hour, minute, second] = [Number(match[4] ?? 0), Number(match[5] ?? 0), Number(match[6] ?? 0)]
+  if (hour > 23 || minute > 59 || second > 59) {
+    return null
+  }
+  return `${datePart}T${pad2(hour)}:${pad2(minute)}:${pad2(second)}`
+}
+
 // Reads the first sheet of an uploaded .xlsx into one object per data row,
 // keyed by "columns". Throws (with a message meant for the user) if the
 // header row isn't exactly the template's - same names, same order, no
@@ -60,12 +133,27 @@ function cellToString(value: CellValue): string {
 // that row's object, so the server reports it as "required".
 // "sheetRowNumbers[i]" is rows[i]'s own row number in Excel (skipped
 // blank rows shift the two apart), for pointing an error at the right line.
+// "problems" are cells that can't be sent as they are (e.g. a date that
+// isn't a real date) - each with its own Excel row, for the dialog to list
+// and to block the upload on, instead of a database error with no row.
+export interface CellProblem {
+  sheetRow: number
+  field: string
+  error: string
+}
+
 export interface ParsedBulkSheet {
   rows: Record<string, string>[]
   sheetRowNumbers: number[]
+  problems: CellProblem[]
 }
 
-export async function parseBulkSheet(file: File, columns: string[], maxItems: number): Promise<ParsedBulkSheet> {
+export async function parseBulkSheet(
+  file: File,
+  columns: string[],
+  maxItems: number,
+  dataTypes: ColumnDataTypes = {}
+): Promise<ParsedBulkSheet> {
   const ExcelJS = await loadExcelJs()
   const workbook = new ExcelJS.Workbook()
   try {
@@ -93,14 +181,29 @@ export async function parseBulkSheet(file: File, columns: string[], maxItems: nu
 
   const rows: Record<string, string>[] = []
   const sheetRowNumbers: number[] = []
+  const problems: CellProblem[] = []
   for (let rowNumber = HEADER_ROW + 1; rowNumber <= sheet.rowCount; rowNumber++) {
     const sheetRow = sheet.getRow(rowNumber)
     const row: Record<string, string> = {}
     columns.forEach((column, index) => {
       const value = cellToString(sheetRow.getCell(index + 1).value)
-      if (value !== "") {
-        row[column] = value
+      if (value === "") {
+        return
       }
+      const dataType = dataTypes[column]
+      if (isDateColumn(dataType) || isTimestampColumn(dataType)) {
+        const normalized = normalizeDateValue(value, isDateColumn(dataType))
+        if (normalized === null) {
+          problems.push({
+            sheetRow: rowNumber,
+            field: column,
+            error: `"${value}" isn't a valid date - use DD-MM-YYYY (e.g. 26-01-2022)${isTimestampColumn(dataType) ? ", optionally with a time (26-01-2022 14:30)" : ""}`,
+          })
+        }
+        row[column] = normalized ?? value
+        return
+      }
+      row[column] = value
     })
     if (Object.keys(row).length > 0) {
       rows.push(row)
@@ -114,5 +217,5 @@ export async function parseBulkSheet(file: File, columns: string[], maxItems: nu
   if (rows.length > maxItems) {
     throw new Error(`The sheet has ${rows.length} rows - the limit is ${maxItems} per upload.`)
   }
-  return { rows, sheetRowNumbers }
+  return { rows, sheetRowNumbers, problems }
 }

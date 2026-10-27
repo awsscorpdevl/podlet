@@ -43,6 +43,7 @@ export interface ChunkPermissions {
 export interface ChunkBulkCreate {
   field: string
   columns: string[]
+  requiredColumns: string[]
   maxItems: number
 }
 

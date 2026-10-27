@@ -255,6 +255,9 @@ export async function runRawPipeline(
 export interface BulkCreateDescription {
   field: string
   columns: string[]
+  // The subset of "columns" a row must fill in (itemFields marked
+  // "required") - any other column may be left blank.
+  requiredColumns: string[]
   maxItems: number
 }
 
@@ -265,10 +268,12 @@ function describeBulkCreate(resource: ResourceDefinition): BulkCreateDescription
     return null
   }
   const [field, definition] = entry
-  const columns = Object.entries(definition.itemFields ?? {})
-    .filter(([, itemDefinition]) => !itemDefinition.actionBeforeSetValue)
-    .map(([key]) => key)
-  return columns.length > 0 ? { field, columns, maxItems: effectiveMaxItems(definition) } : null
+  const clientFields = Object.entries(definition.itemFields ?? {}).filter(
+    ([, itemDefinition]) => !itemDefinition.actionBeforeSetValue
+  )
+  const columns = clientFields.map(([key]) => key)
+  const requiredColumns = clientFields.filter(([, itemDefinition]) => itemDefinition.required).map(([key]) => key)
+  return columns.length > 0 ? { field, columns, requiredColumns, maxItems: effectiveMaxItems(definition) } : null
 }
 
 // GET is only ever "meta" now - the resource's own declared "metadata"
@@ -418,6 +423,20 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     // just the first, so an upload preview can highlight each one.
     if (error instanceof RowListValidationError) {
       return NextResponse.json({ error: error.message, field: error.field, rowErrors: error.rowErrors }, { status: 422 })
+    }
+    // A value Postgres couldn't store as its column's own type - its raw
+    // message ('date/time field value out of range: "26-01-2022"') says
+    // which value but not what to do about it.
+    const pgCode = (error as { code?: unknown })?.code
+    const pgMessage = error instanceof Error ? error.message : ""
+    if (pgCode === "22007" || pgCode === "22008") {
+      return NextResponse.json(
+        { error: `A date or time isn't in a format the database accepts (${pgMessage}). Use YYYY-MM-DD, e.g. 2022-01-26.` },
+        { status: 400 }
+      )
+    }
+    if (pgCode === "22P02") {
+      return NextResponse.json({ error: `A value doesn't match its column's type (${pgMessage}).` }, { status: 400 })
     }
     return NextResponse.json({ error: error instanceof Error ? error.message : "Request failed" }, { status: 400 })
   }

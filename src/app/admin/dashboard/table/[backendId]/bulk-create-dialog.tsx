@@ -53,6 +53,9 @@ export function BulkCreateDialog({ backendId }: { backendId: string }) {
   if (!metadata || metadata.tableType !== "user" || !bulkCreate || metadata.permissions?.canCreate === false) {
     return null
   }
+  // Each column's real Postgres type - what tells the template and the
+  // parser which columns hold dates (see bulk-excel.ts).
+  const dataTypes = Object.fromEntries(metadata.columns.map((column) => [column.column, column.dataType]))
 
   function reset() {
     setFileName(null)
@@ -81,7 +84,7 @@ export function BulkCreateDialog({ backendId }: { backendId: string }) {
     }
     setParsing(true)
     try {
-      setParsed(await parseBulkSheet(file, bulkCreate.columns, bulkCreate.maxItems))
+      setParsed(await parseBulkSheet(file, bulkCreate.columns, bulkCreate.maxItems, dataTypes))
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't read this file.")
     } finally {
@@ -133,9 +136,19 @@ export function BulkCreateDialog({ backendId }: { backendId: string }) {
           <div className="flex items-center justify-between gap-3 rounded-lg border border-admin-border bg-admin-surface-soft px-3 py-2.5">
             <div className="min-w-0 text-sm">
               <p className="font-medium text-admin-text">1. Download the template</p>
-              <p className="truncate text-xs text-admin-muted">
+              <p className="text-xs text-admin-muted">
                 Columns: <span className="font-mono">{bulkCreate.columns.join(", ")}</span> · up to {bulkCreate.maxItems}{" "}
                 rows. Don&apos;t rename or reorder the headers.
+              </p>
+              <p className="text-xs text-admin-muted">
+                {bulkCreate.requiredColumns.length > 0 ? (
+                  <>
+                    Required: <span className="font-mono">{bulkCreate.requiredColumns.join(", ")}</span> - other
+                    columns may be left blank.
+                  </>
+                ) : (
+                  "Every column may be left blank."
+                )}
               </p>
             </div>
             <Button
@@ -143,7 +156,7 @@ export function BulkCreateDialog({ backendId }: { backendId: string }) {
               size="sm"
               variant="outline"
               className="shrink-0"
-              onClick={() => downloadBulkTemplate(backendId, bulkCreate.columns)}
+              onClick={() => downloadBulkTemplate(backendId, bulkCreate.columns, dataTypes)}
             >
               <Download aria-hidden className="size-3.5" />
               Template
@@ -204,7 +217,12 @@ export function BulkCreateDialog({ backendId }: { backendId: string }) {
                         <td className="px-3 py-1.5 text-admin-muted">{parsed.sheetRowNumbers[index]}</td>
                         {bulkCreate.columns.map((column) => (
                           <td key={column} className="whitespace-nowrap px-3 py-1.5 text-admin-text">
-                            {row[column] ?? <span className="text-destructive">empty</span>}
+                            {row[column] ??
+                              (bulkCreate.requiredColumns.includes(column) ? (
+                                <span className="text-destructive">missing</span>
+                              ) : (
+                                <span className="text-admin-muted">-</span>
+                              ))}
                           </td>
                         ))}
                       </tr>
@@ -218,6 +236,20 @@ export function BulkCreateDialog({ backendId }: { backendId: string }) {
             </div>
           )}
 
+          {parsed && parsed.problems.length > 0 && (
+            <div className="flex flex-col gap-1">
+              <p className="text-sm text-destructive">
+                Fix {parsed.problems.length} cell{parsed.problems.length === 1 ? "" : "s"} in the sheet and upload it again:
+              </p>
+              <ul className="max-h-40 space-y-0.5 overflow-y-auto rounded border border-destructive/40 px-2.5 py-1.5 text-xs text-destructive">
+                {parsed.problems.map((problem, index) => (
+                  <li key={index}>
+                    Excel row {problem.sheetRow}, <span className="font-mono">{problem.field}</span>: {problem.error}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {error && <p className="text-sm text-destructive">{error}</p>}
           {rowErrors.length > 0 && parsed && (
             <ul className="max-h-40 space-y-0.5 overflow-y-auto rounded border border-destructive/40 px-2.5 py-1.5 text-xs text-destructive">
@@ -240,7 +272,11 @@ export function BulkCreateDialog({ backendId }: { backendId: string }) {
           <Button variant="outline" type="button" onClick={() => setOpen(false)}>
             Cancel
           </Button>
-          <Button type="button" disabled={!parsed || parsing || submitting} onClick={handleSubmit}>
+          <Button
+            type="button"
+            disabled={!parsed || parsed.problems.length > 0 || parsing || submitting}
+            onClick={handleSubmit}
+          >
             {submitting ? "Creating…" : `Create ${parsed ? parsed.rows.length : ""} record${parsed?.rows.length === 1 ? "" : "s"}`}
           </Button>
         </DialogFooter>

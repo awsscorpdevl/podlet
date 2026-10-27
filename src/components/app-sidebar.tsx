@@ -25,6 +25,9 @@ import {
 // session. Swap for a fetched list once that page exists.
 const TABLES = [
   { title: "Students", url: "/admin/dashboard/table/students" },
+  { title: "Student Class", url: "/admin/dashboard/table/student-class" },
+  { title: "Academic Classes", url: "/admin/dashboard/table/academic-classes" },
+  
 ]
 
 // Team/access-management-adjacent tables - moved out of the plain

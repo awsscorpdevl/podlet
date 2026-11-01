@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { ChevronDown, ChevronRight, Loader2, Search as SearchIcon, X } from "lucide-react"
-import { buildFieldDataTypes, fetchChunkMetadata } from "./chunk-metadata"
+import { buildFieldDataTypes, fetchChunkMetadata, qualifyField } from "./chunk-metadata"
 import { formatCellValue } from "@/lib/format-cell-value"
 import { buildClientConditions } from "./client-conditions"
 import { EmbeddedColumnHeader } from "./embedded-column-header"
@@ -69,8 +69,8 @@ async function fetchRows(backendId: string, opts: RowsQueryOptions): Promise<Row
   if (!res.ok) {
     throw new Error(body?.error ?? "Request failed")
   }
-  const [rows, countRows] = body as [Record<string, unknown>[], Record<string, unknown>[]]
-  return { rows, total: Number(countRows?.[0]?.count ?? 0) }
+  // Shaped by the route (the query's own outputType) - see output-shaper.ts.
+  return body as RowsPage
 }
 
 // Grouped together since they only ever make sense as a set: "mode"
@@ -204,21 +204,23 @@ export function EmbeddedDataTable({
   // back in every row (that's "columns" above, used for search scope
   // and the internal rowId/bareColumn lookups below), it's just not
   // rendered as a visible column.
+  // "columns" are bare column names (the rows' own keys); sort/filter/
+  // search state and requests use the "alias.column" form (qualifyField).
   const renderedColumns = useMemo(
-    () => columns.filter((column) => !metadata?.columns.find((c) => `${metadata.alias}.${c.column}` === column)?.ignoreInRead),
+    () => columns.filter((column) => !metadata?.columns.find((c) => c.column === column)?.ignoreInRead),
     [columns, metadata]
   )
   const fieldDataTypes = buildFieldDataTypes(metadata)
 
   useEffect(() => {
-    if (columns.length > 0) {
-      knownColumnsRef.current = columns
+    if (columns.length > 0 && metadata) {
+      knownColumnsRef.current = columns.map((column) => qualifyField(metadata.alias, column))
     }
-  }, [columns])
+  }, [columns, metadata])
 
   const totalCount = data?.total ?? 0
   const totalPages = Math.max(1, Math.ceil(totalCount / limit))
-  const referenceKey = metadata && referenceField ? `${metadata.alias}.${referenceField}` : ""
+  const referenceKey = referenceField ?? ""
   const primaryKeyColumn = metadata?.columns.find((c) => c.keyType === "primary")
   const showActionColumn = Boolean(renderUpdateDialog) || Boolean(renderRowExpansion) || !inlineEditable
 
@@ -344,32 +346,36 @@ export function EmbeddedDataTable({
           <thead className="bg-admin-surface-soft text-admin-muted">
             <tr>
               {selection && <th className="w-8 px-3 py-2" />}
-              {renderedColumns.map((column) => (
-                <th key={column} className="whitespace-nowrap px-3 py-2 font-medium">
-                  <EmbeddedColumnHeader
-                    backendId={backendId}
-                    field={column}
-                    activeSort={sort?.field === column ? sort.direction : null}
-                    activeFilterValues={filters[column] ?? []}
-                    onSort={(direction) => {
-                      setSort({ field: column, direction })
-                      setPage(1)
-                    }}
-                    onApplyFilter={(values) => {
-                      setFilters((prev) => {
-                        const next = { ...prev }
-                        if (values.length > 0) {
-                          next[column] = values
-                        } else {
-                          delete next[column]
-                        }
-                        return next
-                      })
-                      setPage(1)
-                    }}
-                  />
-                </th>
-              ))}
+              {renderedColumns.map((column) => {
+                const field = qualifyField(metadata?.alias, column)
+                return (
+                  <th key={column} className="whitespace-nowrap px-3 py-2 font-medium">
+                    <EmbeddedColumnHeader
+                      backendId={backendId}
+                      field={field}
+                      label={column}
+                      activeSort={sort?.field === field ? sort.direction : null}
+                      activeFilterValues={filters[field] ?? []}
+                      onSort={(direction) => {
+                        setSort({ field, direction })
+                        setPage(1)
+                      }}
+                      onApplyFilter={(values) => {
+                        setFilters((prev) => {
+                          const next = { ...prev }
+                          if (values.length > 0) {
+                            next[field] = values
+                          } else {
+                            delete next[field]
+                          }
+                          return next
+                        })
+                        setPage(1)
+                      }}
+                    />
+                  </th>
+                )
+              })}
               {showActionColumn && columns.length > 0 && <th className="w-px px-3 py-2" />}
             </tr>
           </thead>
@@ -377,7 +383,7 @@ export function EmbeddedDataTable({
             {rows.map((row, index) => {
               const rowValue = referenceKey ? String(row[referenceKey] ?? "") : ""
               const checked = checkedValues.has(rowValue)
-              const rowId = metadata && primaryKeyColumn ? String(row[`${metadata.alias}.${primaryKeyColumn.column}`] ?? "") : ""
+              const rowId = primaryKeyColumn ? String(row[primaryKeyColumn.column] ?? "") : ""
               const expanded = Boolean(renderRowExpansion) && rowId !== "" && expandedRowIds.has(rowId)
               const totalColumns = (selection ? 1 : 0) + renderedColumns.length + (showActionColumn ? 1 : 0)
               return (
@@ -395,7 +401,7 @@ export function EmbeddedDataTable({
                     </td>
                   )}
                   {renderedColumns.map((column) => {
-                    const bareColumn = metadata?.columns.find((c) => `${metadata.alias}.${c.column}` === column)?.column
+                    const bareColumn = metadata?.columns.find((c) => c.column === column)?.column
                     const editable = Boolean(
                       inlineEditable && bareColumn && rowId && fieldDataTypes[column] === "boolean" && canUpdateColumn(bareColumn)
                     )

@@ -74,9 +74,9 @@ export async function fetchUniqueValues(backendId: string, field: string, search
   if (!res.ok) {
     throw new Error(body?.error ?? "Request failed")
   }
-  const [rows, countRows] = body as [Record<string, unknown>[], Record<string, unknown>[]]
-  const values = rows.map((row) => String(Object.values(row)[0] ?? ""))
-  return { values, total: Number(countRows?.[0]?.count ?? 0) }
+  // Shaped by the route (the query's own outputType) - see output-shaper.ts.
+  const { values, total } = body as { values: (string | null)[]; total: number }
+  return { values: values.map((value) => value ?? ""), total }
 }
 
 // "FILTER(field:[v1,v2],field:[v3])" -> {field: [v1,v2]} - splitting on
@@ -145,7 +145,10 @@ function parseActiveSort(raw: string | null, field: string): "asc" | "desc" | nu
   return null
 }
 
-export function UniqueFieldDropdown({ backendId, field }: { backendId: string; field: string }) {
+// "field" is the "alias.column" reference every request/URL param uses;
+// "label" is what the header shows (the bare column name) - defaults to
+// "field" when not given.
+export function UniqueFieldDropdown({ backendId, field, label }: { backendId: string; field: string; label?: string }) {
   const [open, setOpen] = useState(false)
   const [pendingValues, setPendingValues] = useState<string[]>([])
   // Local-only, like pendingValues - never navigates, just narrows
@@ -243,7 +246,7 @@ export function UniqueFieldDropdown({ backendId, field }: { backendId: string; f
 
   return (
     <span className="inline-flex items-center gap-1">
-      {field}
+      {label ?? field}
       <span className="flex flex-col">
         <button
           type="button"

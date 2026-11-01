@@ -9,6 +9,7 @@ import {
 } from "@/lib/compiler/permission-guard"
 import { fetchPermissionRecord } from "@/lib/compiler/live-permission"
 import { compileRawSql } from "@/lib/compiler/raw-sql-compiler"
+import { shapeOutput, type OutputField } from "@/lib/compiler/output-shaper"
 import { getPool } from "@/lib/db/pool"
 import { SESSION_COOKIE_NAME, SessionStoreUnavailableError, getSession } from "@/lib/auth/session"
 
@@ -80,6 +81,9 @@ export interface ResourceQuery {
   // only at the type level; a query with no "rawPipeline" simply can't
   // be run (see the POST handler below).
   rawPipeline?: string[]
+  // What the response looks like - see output-shaper.ts. Absent: the raw
+  // result sets go back as-is (one array of rows per rawPipeline entry).
+  outputType?: Record<string, OutputField>
   // Mirrors orchestration-backend's own BackendChunkQueryDto.customized -
   // set once a query (default or derived) has been hand-edited through
   // its own admin UI (orchestration-web-client's EditQueryDialog, PATCH
@@ -417,7 +421,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       throw new Error(`resource "${resource.id}" has no "${requestName}" rawPipeline query`)
     }
     const results = await runRawPipeline(query.rawPipeline, query.inputType, systemContext)
-    return NextResponse.json(results)
+    return NextResponse.json(
+      query.outputType ? shapeOutput(query.outputType, results, `${backendId}/${requestName}`) : results
+    )
   } catch (error) {
     // A "ROW_LIST" (bulk create) with bad rows - every problem found, not
     // just the first, so an upload preview can highlight each one.
@@ -433,6 +439,18 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       return NextResponse.json(
         { error: `A date or time isn't in a format the database accepts (${pgMessage}). Use YYYY-MM-DD, e.g. 2022-01-26.` },
         { status: 400 }
+      )
+    }
+    // A UNIQUE rule (single-column, or a composite "unique together" one)
+    // broken - Postgres's own "detail" names the columns and values, e.g.
+    // 'Key ("studentId", "academicClassId")=(STU00001, AC00001) already exists.'
+    if (pgCode === "23505") {
+      const detail = (error as { detail?: unknown }).detail
+      return NextResponse.json(
+        {
+          error: `That would create a duplicate${typeof detail === "string" ? `: ${detail.replace(/^Key /, "")}` : "."} Each of those values (or combinations) may appear only once.`,
+        },
+        { status: 409 }
       )
     }
     if (pgCode === "22P02") {

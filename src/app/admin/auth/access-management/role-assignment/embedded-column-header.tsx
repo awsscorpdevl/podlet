@@ -24,13 +24,17 @@ import { fetchUniqueValues } from "./unique-field-dropdown"
 export function EmbeddedColumnHeader({
   backendId,
   field,
+  label,
   activeSort,
   activeFilterValues,
   onSort,
   onApplyFilter,
 }: {
   backendId: string
+  // "alias.column" for the distinct-values request; "label" is what's
+  // shown (the bare column name) - same split as UniqueFieldDropdown.
   field: string
+  label?: string
   activeSort: "asc" | "desc" | null
   activeFilterValues: string[]
   onSort: (direction: "asc" | "desc") => void
@@ -89,7 +93,7 @@ export function EmbeddedColumnHeader({
 
   return (
     <span className="inline-flex items-center gap-1">
-      {field}
+      {label ?? field}
       <span className="flex flex-col">
         <button type="button" onClick={() => onSort("asc")} aria-label={`Sort ${field} ascending`} className="leading-none">
           <ChevronUp aria-hidden className={`size-3 ${activeSort === "asc" ? "text-admin-primary-strong" : "text-admin-muted"}`} />

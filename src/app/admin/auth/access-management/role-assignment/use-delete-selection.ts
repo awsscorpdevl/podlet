@@ -17,7 +17,8 @@ export function useDeleteSelection(backendId: string, metadata: ChunkMetadata | 
   // "alias.column" - matches how a row's own values come back (see
   // EmbeddedDataTable's own referenceKey), so a checkbox's row can be
   // looked up straight out of the row object it was rendered from.
-  const rowIdentityKey = metadata && primaryKeyColumn ? `${metadata.alias}.${primaryKeyColumn.column}` : ""
+  // Rows are keyed by bare column names (see output-shaper.ts).
+  const rowIdentityKey = primaryKeyColumn ? primaryKeyColumn.column : ""
 
   // Plain array, not a DSL string - matches applyInputTypeGuard's
   // "TEXT_LIST"+"client" dispatch (see static-chunk.ts's "delete"

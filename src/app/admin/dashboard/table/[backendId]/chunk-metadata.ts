@@ -59,15 +59,24 @@ export interface ChunkMetadata {
   bulkCreate?: ChunkBulkCreate | null
 }
 
-// A row's own keys are "alias.column" (see EmbeddedDataTable/MainTable's
-// own "columns"), but a column's dataType only exists under its plain
-// name in metadata.columns - this builds the one lookup table that maps
-// a row key straight to its dataType, for formatCellValue.
+// A row's own keys are bare column names now ("name", not "S.name" - the
+// route's output shaper strips the alias, see lib/compiler/output-shaper.ts),
+// the same names metadata.columns uses - so this maps a row key straight
+// to its dataType, for formatCellValue.
 export function buildFieldDataTypes(metadata: ChunkMetadata | null | undefined): Record<string, string> {
   if (!metadata) {
     return {}
   }
-  return Object.fromEntries(metadata.columns.map((column) => [`${metadata.alias}.${column.column}`, column.dataType]))
+  return Object.fromEntries(metadata.columns.map((column) => [column.column, column.dataType]))
+}
+
+// The other direction: a request's own field references (sortBy,
+// clientConditions, distinct-values' "field") still have to be
+// "alias.column" - that's what the guard checks readability against and
+// what the SQL needs. A key that already carries an alias (the shaper
+// keeps one when two joined tables share a column name) is left as is.
+export function qualifyField(alias: string | undefined, column: string): string {
+  return !alias || column.includes(".") ? column : `${alias}.${column}`
 }
 
 export async function fetchChunkMetadata(backendId: string): Promise<ChunkMetadata | null> {

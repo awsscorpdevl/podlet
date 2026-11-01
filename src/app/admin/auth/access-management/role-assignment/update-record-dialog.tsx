@@ -83,7 +83,7 @@ export function UpdateRecordDialog({
       return ""
     }
     const dataType = metadata.columns.find((c) => c.column === column)?.dataType
-    return formatForInput(dataType, row[`${metadata.alias}.${column}`])
+    return formatForInput(dataType, row[column])
   }
 
   function canReadField(column: string): boolean {

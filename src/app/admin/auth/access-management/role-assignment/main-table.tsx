@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query"
 import { useRouter } from "next/navigation"
 import Link from "next/link"
 import { ShieldCheck } from "lucide-react"
-import { buildFieldDataTypes, fetchChunkMetadata } from "./chunk-metadata"
+import { buildFieldDataTypes, fetchChunkMetadata, qualifyField } from "./chunk-metadata"
 import { formatCellValue } from "@/lib/format-cell-value"
 import { useDeleteSelection } from "./use-delete-selection"
 import { UniqueFieldDropdown } from "./unique-field-dropdown"
@@ -32,12 +32,18 @@ import {
 // always visible - "Delete" just stays disabled until something's
 // checked, then opens a confirm dialog instead of becoming its own
 // "Confirm Delete" state in place.
+// "columns" are bare column names (the rows' own keys); "alias" turns one
+// back into the "alias.column" reference the header's sort/filter requests
+// need (qualifyField) - passed in from page.tsx so headers work on first
+// render.
 export function MainTable({
   backendId,
+  alias,
   columns,
   rows,
 }: {
   backendId: string
+  alias: string | undefined
   columns: string[]
   rows: Record<string, unknown>[]
 }) {
@@ -90,7 +96,7 @@ export function MainTable({
               {canDelete && <th className="w-8 px-4 py-3" />}
               {columns.map((column) => (
                 <th key={column} className="whitespace-nowrap px-4 py-3 font-medium">
-                  <UniqueFieldDropdown backendId={backendId} field={column} />
+                  <UniqueFieldDropdown backendId={backendId} field={qualifyField(alias, column)} label={column} />
                 </th>
               ))}
               {columns.length > 0 && <th className="w-px px-4 py-3" />}

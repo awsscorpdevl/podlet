@@ -191,15 +191,17 @@ export default async function BackendTablePage({
     )
   }
 
-  const [rows, countRows] = body as [Record<string, unknown>[], Record<string, unknown>[]]
+  // Shaped by the route (the query's own outputType) - rows keyed by bare
+  // column names, total already a number. See output-shaper.ts.
+  const { rows, total } = body as { rows: Record<string, unknown>[]; total: number }
   const allColumns = rows.length > 0 ? Object.keys(rows[0]) : []
   // A column flagged "ignoreInRead" (e.g. a primary key only needed
   // internally) still comes back in every row - MainTable's own
   // rowIdentityKey lookup reads straight off "rows", unaffected by this -
   // it's just not rendered as its own visible column.
-  const columns = allColumns.filter((column) => !metadata?.columns.find((c) => `${metadata.alias}.${c.column}` === column)?.ignoreInRead)
+  const columns = allColumns.filter((column) => !metadata?.columns.find((c) => c.column === column)?.ignoreInRead)
 
-  const totalCount = Number(countRows?.[0]?.count ?? 0)
+  const totalCount = total
   const totalPages = Math.max(1, Math.ceil(totalCount / currentLimit))
   const hasNextPage = currentPage < totalPages
   const hasPreviousPage = currentPage > 1
@@ -225,7 +227,7 @@ export default async function BackendTablePage({
       <div className="mx-auto max-w-5xl">
         <h1 className="mb-4 text-2xl font-bold text-admin-text">{backendId}</h1>
         <QueryProvider>
-          <MainTable backendId={backendId} columns={columns} rows={rows} />
+          <MainTable backendId={backendId} alias={metadata?.alias} columns={columns} rows={rows} />
         </QueryProvider>
 
         <div className="mt-4 flex items-center justify-between">

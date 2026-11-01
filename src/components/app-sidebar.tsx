@@ -27,6 +27,8 @@ const TABLES = [
   { title: "Students", url: "/admin/dashboard/table/students" },
   { title: "Student Class", url: "/admin/dashboard/table/student-class" },
   { title: "Academic Classes", url: "/admin/dashboard/table/academic-classes" },
+  // Temporary - Excel upload of new students, each placed in a class.
+  { title: "Students + class upload", url: "/admin/dashboard/bulk-upload/students/create-with-class" },
   
 ]
 

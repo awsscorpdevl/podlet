@@ -57,6 +57,9 @@ export interface ChunkMetadata {
   tableType?: "system" | "user"
   // null when the chunk has no "bulk-create" query at all.
   bulkCreate?: ChunkBulkCreate | null
+  // Every query that takes rows (bulk-create and any hand-authored one,
+  // e.g. students' "create-with-class"), keyed by requestName.
+  bulkQueries?: Record<string, ChunkBulkCreate>
 }
 
 // A row's own keys are bare column names now ("name", not "S.name" - the
@@ -88,5 +91,11 @@ export async function fetchChunkMetadata(backendId: string): Promise<ChunkMetada
   if (!body.metadata) {
     return null
   }
-  return { ...body.metadata, permissions: body.permissions, tableType: body.tableType, bulkCreate: body.bulkCreate }
+  return {
+    ...body.metadata,
+    permissions: body.permissions,
+    tableType: body.tableType,
+    bulkCreate: body.bulkCreate,
+    bulkQueries: body.bulkQueries,
+  }
 }

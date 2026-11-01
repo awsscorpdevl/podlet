@@ -265,8 +265,7 @@ export interface BulkCreateDescription {
   maxItems: number
 }
 
-function describeBulkCreate(resource: ResourceDefinition): BulkCreateDescription | null {
-  const query = resource.queries.find((q) => q.requestName === "bulk-create")
+function describeBulkQuery(query: ResourceQuery | undefined): BulkCreateDescription | null {
   const entry = Object.entries(query?.inputType ?? {}).find(([, definition]) => definition.type === "ROW_LIST")
   if (!entry) {
     return null
@@ -278,6 +277,21 @@ function describeBulkCreate(resource: ResourceDefinition): BulkCreateDescription
   const columns = clientFields.map(([key]) => key)
   const requiredColumns = clientFields.filter(([, itemDefinition]) => itemDefinition.required).map(([key]) => key)
   return columns.length > 0 ? { field, columns, requiredColumns, maxItems: effectiveMaxItems(definition) } : null
+}
+
+// Every query of this resource that takes a "ROW_LIST" (bulk-create, and
+// any hand-authored one like students' "create-with-class"), keyed by
+// requestName - so an Excel upload page can build its template for
+// whichever of them it's for.
+function describeBulkQueries(resource: ResourceDefinition): Record<string, BulkCreateDescription> {
+  const described: Record<string, BulkCreateDescription> = {}
+  for (const query of resource.queries) {
+    const description = describeBulkQuery(query)
+    if (description) {
+      described[query.requestName] = description
+    }
+  }
+  return described
 }
 
 // GET is only ever "meta" now - the resource's own declared "metadata"
@@ -328,7 +342,8 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
       tableType: resource.tableType,
       metadata: resource.metadata ?? null,
       permissions,
-      bulkCreate: describeBulkCreate(resource),
+      bulkCreate: describeBulkQuery(resource.queries.find((q) => q.requestName === "bulk-create")),
+      bulkQueries: describeBulkQueries(resource),
     })
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "Request failed" }, { status: 400 })
@@ -449,6 +464,18 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       return NextResponse.json(
         {
           error: `That would create a duplicate${typeof detail === "string" ? `: ${detail.replace(/^Key /, "")}` : "."} Each of those values (or combinations) may appear only once.`,
+        },
+        { status: 409 }
+      )
+    }
+    // A reference to a row that doesn't exist (e.g. an academicClassId no
+    // class has) - Postgres's "detail" names the column and value, e.g.
+    // 'Key (academicClassId)=(NOPE) is not present in table "AcademicClasses".'
+    if (pgCode === "23503") {
+      const detail = (error as { detail?: unknown }).detail
+      return NextResponse.json(
+        {
+          error: `That refers to something that doesn't exist${typeof detail === "string" ? `: ${detail.replace(/^Key /, "")}` : "."}`,
         },
         { status: 409 }
       )

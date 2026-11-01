@@ -1,0 +1,75 @@
+"use client"
+
+import { useState } from "react"
+import Link from "next/link"
+import { useQuery } from "@tanstack/react-query"
+import { fetchChunkMetadata } from "../../../table/[backendId]/chunk-metadata"
+import { BulkUploadPanel } from "../../../table/[backendId]/bulk-upload-panel"
+
+export function BulkUploadPage({ backendId, requestName }: { backendId: string; requestName: string }) {
+  const [lastCreated, setLastCreated] = useState<number | null>(null)
+  const { data: metadata, isPending, error } = useQuery({
+    queryKey: ["chunk-meta", backendId],
+    queryFn: () => fetchChunkMetadata(backendId),
+  })
+
+  const description = metadata?.bulkQueries?.[requestName]
+  // Each column's real Postgres type, for date handling - a column the
+  // chunk's own table doesn't have (e.g. "academicClassId" on a students
+  // upload) is treated as plain text.
+  const dataTypes = Object.fromEntries((metadata?.columns ?? []).map((column) => [column.column, column.dataType]))
+
+  return (
+    <div className="min-h-svh bg-admin-bg p-6">
+      <div className="mx-auto flex max-w-4xl flex-col gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-admin-text">
+            Bulk upload: <span className="font-mono">{backendId}</span> /{" "}
+            <span className="font-mono">{requestName}</span>
+          </h1>
+          <p className="text-sm text-admin-muted">
+            Temporary page.{" "}
+            <Link href={`/admin/dashboard/table/${backendId}`} className="text-admin-primary-strong hover:underline">
+              Back to the {backendId} table
+            </Link>
+          </p>
+        </div>
+
+        {isPending && <p className="text-sm text-admin-muted">Loading…</p>}
+        {Boolean(error) && <p className="text-sm text-destructive">{error instanceof Error ? error.message : "Failed to load."}</p>}
+        {!isPending && !error && !description && (
+          <p className="rounded-xl border border-admin-border bg-admin-surface px-4 py-6 text-center text-admin-muted">
+            &quot;{backendId}&quot; has no bulk request named &quot;{requestName}&quot;.
+          </p>
+        )}
+        {description && metadata?.permissions?.canCreate === false && (
+          <p className="rounded-xl border border-admin-border bg-admin-surface px-4 py-6 text-center text-admin-muted">
+            You don&apos;t have permission to create {backendId} records.
+          </p>
+        )}
+
+        {lastCreated !== null && (
+          <p className="rounded-lg border border-admin-border bg-admin-primary-soft px-3 py-2 text-sm text-admin-text">
+            Created {lastCreated} record{lastCreated === 1 ? "" : "s"}. Upload another sheet below, or{" "}
+            <Link href={`/admin/dashboard/table/${backendId}`} className="text-admin-primary-strong hover:underline">
+              view the table
+            </Link>
+            .
+          </p>
+        )}
+
+        {description && metadata?.permissions?.canCreate !== false && (
+          <div className="flex flex-col rounded-xl border border-admin-border bg-admin-surface p-4">
+            <BulkUploadPanel
+              backendId={backendId}
+              requestName={requestName}
+              description={description}
+              dataTypes={dataTypes}
+              onDone={setLastCreated}
+            />
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}

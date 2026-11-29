@@ -94,15 +94,40 @@ function parseSearchDsl(raw: string): string {
   return colonIndex > 0 ? match![1].slice(0, colonIndex).trim() : ""
 }
 
+type TableSearchParams = { sort?: string; limit?: string; page?: string; filter?: string; search?: string }
+
 export default async function BackendTablePage({
   params,
   searchParams,
 }: {
   params: Promise<{ backendId: string }>
-  searchParams: Promise<{ sort?: string; limit?: string; page?: string; filter?: string; search?: string }>
+  searchParams: Promise<TableSearchParams>
 }) {
   const { backendId } = await params
-  const { sort, limit, page, filter, search } = await searchParams
+  return <ChunkTable backendId={backendId} requestName="get" searchParams={await searchParams} />
+}
+
+// The whole table (search, filters, sort, pages, create/update/delete) for
+// one chunk, listing whatever "requestName" returns - "get" for the plain
+// table, or a get-style request that joins more in (e.g. student-class's
+// "get-with-details"). Columns the request adds from other tables are
+// shown, but have no sort/filter header (those only work on the chunk's
+// own columns). "title" defaults to the backendId. "hiddenColumns" are
+// left off the table even though the rows carry them (e.g. timestamps).
+export async function ChunkTable({
+  backendId,
+  requestName,
+  title,
+  hiddenColumns = [],
+  searchParams,
+}: {
+  backendId: string
+  requestName: string
+  title?: string
+  hiddenColumns?: string[]
+  searchParams: TableSearchParams
+}) {
+  const { sort, limit, page, filter, search } = searchParams
 
   const cookieStore = await cookies()
   const sessionId = cookieStore.get(SESSION_COOKIE_NAME)?.value
@@ -169,7 +194,7 @@ export default async function BackendTablePage({
     headers: { "Content-Type": "application/json", Cookie: forwardedCookie },
     cache: "no-store",
     body: JSON.stringify({
-      requestName: "get",
+      requestName,
       ...(sortBy.length > 0 ? { sortBy } : {}),
       ...(clientConditions ? { clientConditions } : {}),
       limit: currentLimit,
@@ -182,7 +207,7 @@ export default async function BackendTablePage({
     return (
       <div className="min-h-svh bg-admin-bg p-6">
         <div className="mx-auto max-w-5xl">
-          <h1 className="mb-4 text-2xl font-bold text-admin-text">{backendId}</h1>
+          <h1 className="mb-4 text-2xl font-bold text-admin-text">{title ?? backendId}</h1>
           <p className="rounded-xl border border-admin-border bg-admin-surface px-4 py-6 text-center text-admin-muted">
             {body?.error ?? "Request failed"}
           </p>
@@ -199,7 +224,9 @@ export default async function BackendTablePage({
   // internally) still comes back in every row - MainTable's own
   // rowIdentityKey lookup reads straight off "rows", unaffected by this -
   // it's just not rendered as its own visible column.
-  const columns = allColumns.filter((column) => !metadata?.columns.find((c) => c.column === column)?.ignoreInRead)
+  const columns = allColumns.filter(
+    (column) => !metadata?.columns.find((c) => c.column === column)?.ignoreInRead && !hiddenColumns.includes(column)
+  )
 
   const totalCount = total
   const totalPages = Math.max(1, Math.ceil(totalCount / currentLimit))
@@ -225,9 +252,15 @@ export default async function BackendTablePage({
   return (
     <div className="min-h-svh bg-admin-bg p-6">
       <div className="mx-auto max-w-5xl">
-        <h1 className="mb-4 text-2xl font-bold text-admin-text">{backendId}</h1>
+        <h1 className="mb-4 text-2xl font-bold text-admin-text">{title ?? backendId}</h1>
         <QueryProvider>
-          <MainTable backendId={backendId} alias={metadata?.alias} columns={columns} rows={rows} />
+          <MainTable
+            backendId={backendId}
+            alias={metadata?.alias}
+            columns={columns}
+            rows={rows}
+            ownColumns={metadata ? metadata.columns.map((column) => column.column) : undefined}
+          />
         </QueryProvider>
 
         <div className="mt-4 flex items-center justify-between">

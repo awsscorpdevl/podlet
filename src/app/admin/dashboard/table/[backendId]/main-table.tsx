@@ -41,11 +41,17 @@ export function MainTable({
   alias,
   columns,
   rows,
+  ownColumns,
 }: {
   backendId: string
   alias: string | undefined
   columns: string[]
   rows: Record<string, unknown>[]
+  // The chunk's own columns. A column not in it came from a joined table
+  // (e.g. "studentName" on student-class's "get-with-details") - shown,
+  // but with a plain header, since sort/filter only work on own columns.
+  // Absent: every column is treated as the chunk's own.
+  ownColumns?: string[]
 }) {
   const router = useRouter()
   const [confirmOpen, setConfirmOpen] = useState(false)
@@ -97,7 +103,11 @@ export function MainTable({
               {canDelete && <th className="w-8 px-4 py-3" />}
               {columns.map((column) => (
                 <th key={column} className="whitespace-nowrap px-4 py-3 font-medium">
-                  <UniqueFieldDropdown backendId={backendId} field={qualifyField(alias, column)} label={column} />
+                  {!ownColumns || ownColumns.includes(column) ? (
+                    <UniqueFieldDropdown backendId={backendId} field={qualifyField(alias, column)} label={column} />
+                  ) : (
+                    <span title="From a joined table">{column}</span>
+                  )}
                 </th>
               ))}
               {columns.length > 0 && <th className="w-px px-4 py-3" />}

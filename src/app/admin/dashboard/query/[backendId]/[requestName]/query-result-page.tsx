@@ -4,6 +4,7 @@ import { useState } from "react"
 import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { CreateRecordDialog } from "../../../table/[backendId]/create-record-dialog"
 
 // Posts { requestName, page, limit } to the dynamic API and shows the
 // { rows, total } it returns as a table - columns are whatever keys the
@@ -67,10 +68,16 @@ export function QueryResultPage({ backendId, requestName }: { backendId: string;
               it was refused.
             </p>
           </div>
-          <Button variant="outline" size="sm" onClick={() => refetch()} disabled={isFetching}>
-            <RefreshCw aria-hidden className={`size-3.5 ${isFetching ? "animate-spin" : ""}`} />
-            Run again
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" onClick={() => refetch()} disabled={isFetching}>
+              <RefreshCw aria-hidden className={`size-3.5 ${isFetching ? "animate-spin" : ""}`} />
+              Run again
+            </Button>
+            {/* The chunk's own "create" (e.g. a new student-class row), the same
+                dialog as the table page's - hidden when the user can't create.
+                The list re-runs afterwards so the new row shows up. */}
+            <CreateRecordDialog backendId={backendId} onCreated={() => refetch()} />
+          </div>
         </div>
 
         {error ? (

@@ -25,12 +25,12 @@ import {
 // session. Swap for a fetched list once that page exists.
 const TABLES = [
   { title: "Students", url: "/admin/dashboard/table/students" },
-  { title: "Student Class", url: "/admin/dashboard/table/student-class" },
+  // { title: "Student Class", url: "/admin/dashboard/table/student-class" },
   { title: "Academic Classes", url: "/admin/dashboard/table/academic-classes" },
   // Temporary - Excel upload of new students, each placed in a class.
-  { title: "Students + class upload", url: "/admin/dashboard/bulk-upload/students/create-with-class" },
-  // Temporary - student classes joined with student + academic class details.
-  { title: "Student class details", url: "/admin/dashboard/query/student-class/get-with-details" },
+  // { title: "Students + class upload", url: "/admin/dashboard/bulk-upload/students/create-with-class" },
+  // Student classes joined with student + academic class details.
+  { title: "Student class details", url: "/admin/dashboard/student-class-details" },
   
 ]
 

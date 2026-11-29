@@ -17,6 +17,8 @@ export default async function Page({
       requestName="get-with-details"
       title="Student class details"
       hiddenColumns={["createdAt", "updatedAt"]}
+      // Edits the row's student through the students chunk's own "update".
+      relatedUpdate={{ backendId: "students", idColumn: "studentId", label: "Edit student" }}
       searchParams={await searchParams}
     />
   )

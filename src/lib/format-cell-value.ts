@@ -17,9 +17,12 @@ export function formatCellValue(dataType: string | undefined, raw: unknown): str
     return ""
   }
   const text = String(raw)
+  // Always DD/MM/YYYY (e.g. 01/05/2022), whatever the browser's locale -
+  // the same day-first order the Excel upload uses. Read straight off the
+  // "YYYY-MM-DD" text, so no timezone can move it to another day.
   if (dataType === "date") {
-    const date = new Date(`${text.slice(0, 10)}T12:00:00Z`)
-    return Number.isNaN(date.getTime()) ? text : date.toLocaleDateString(undefined, { timeZone: "UTC" })
+    const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(text)
+    return match ? `${match[3]}/${match[2]}/${match[1]}` : text
   }
   if (dataType === "timestamp without time zone" || dataType === "timestamp with time zone") {
     const date = new Date(text)

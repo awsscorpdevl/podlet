@@ -32,10 +32,13 @@ export function UpdateRecordDialog({
   backendId,
   row,
   onUpdated,
+  label = "Edit",
 }: {
   backendId: string
   row: Record<string, unknown>
   onUpdated?: () => void
+  // The button's text, e.g. "Edit student" for a related chunk's update.
+  label?: string
 }) {
   const router = useRouter()
   const [open, setOpen] = useState(false)
@@ -185,7 +188,7 @@ export function UpdateRecordDialog({
       <Dialog open={open} onOpenChange={handleOpenChange}>
         <DialogTrigger render={<Button size="sm" variant="outline" />}>
           <Pencil aria-hidden className="size-3.5" />
-          Edit
+          {label}
         </DialogTrigger>
         <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-md">
           <DialogHeader className="shrink-0">

@@ -119,12 +119,15 @@ export async function ChunkTable({
   requestName,
   title,
   hiddenColumns = [],
+  relatedUpdate,
   searchParams,
 }: {
   backendId: string
   requestName: string
   title?: string
   hiddenColumns?: string[]
+  // See MainTable's own relatedUpdate.
+  relatedUpdate?: { backendId: string; idColumn: string; label: string }
   searchParams: TableSearchParams
 }) {
   const { sort, limit, page, filter, search } = searchParams
@@ -260,6 +263,7 @@ export async function ChunkTable({
             columns={columns}
             rows={rows}
             ownColumns={metadata ? metadata.columns.map((column) => column.column) : undefined}
+            relatedUpdate={relatedUpdate}
           />
         </QueryProvider>
 

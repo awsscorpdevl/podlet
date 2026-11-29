@@ -24,7 +24,7 @@ import {
 // the admin table UI has actually been built and tested against this
 // session. Swap for a fetched list once that page exists.
 const TABLES = [
-  { title: "Students", url: "/admin/dashboard/table/students" },
+  // { title: "Students", url: "/admin/dashboard/table/students" },
   // { title: "Student Class", url: "/admin/dashboard/table/student-class" },
   { title: "Academic Classes", url: "/admin/dashboard/table/academic-classes" },
   // Temporary - Excel upload of new students, each placed in a class.

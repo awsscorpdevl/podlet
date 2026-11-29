@@ -42,6 +42,7 @@ export function MainTable({
   columns,
   rows,
   ownColumns,
+  relatedUpdate,
 }: {
   backendId: string
   alias: string | undefined
@@ -52,6 +53,12 @@ export function MainTable({
   // but with a plain header, since sort/filter only work on own columns.
   // Absent: every column is treated as the chunk's own.
   ownColumns?: string[]
+  // An extra Edit button per row that updates a RELATED chunk's record
+  // through that chunk's own "update" - e.g. on student-class details,
+  // "Edit student" runs students' update for the row's "studentId". The
+  // row is handed over with "idColumn"'s value as the related record's
+  // "id"; its other keys already match that chunk's column names.
+  relatedUpdate?: { backendId: string; idColumn: string; label: string }
 }) {
   const router = useRouter()
   const [confirmOpen, setConfirmOpen] = useState(false)
@@ -60,7 +67,15 @@ export function MainTable({
     queryKey: ["chunk-meta", backendId],
     queryFn: () => fetchChunkMetadata(backendId),
   })
-  const fieldDataTypes = buildFieldDataTypes(metadata)
+  // A related chunk's columns (e.g. students' "dateOfBirth" joined into
+  // student-class details) get their types from that chunk, so dates are
+  // formatted there too; this chunk's own columns win on a shared name.
+  const { data: relatedMetadata } = useQuery({
+    queryKey: ["chunk-meta", relatedUpdate?.backendId],
+    queryFn: () => fetchChunkMetadata(relatedUpdate!.backendId),
+    enabled: Boolean(relatedUpdate),
+  })
+  const fieldDataTypes = { ...buildFieldDataTypes(relatedMetadata), ...buildFieldDataTypes(metadata) }
 
   const { checkedValues, deleting, deleteError, canDelete, rowIdentityKey, toggleRow, confirmDelete } = useDeleteSelection(
     backendId,
@@ -137,7 +152,16 @@ export function MainTable({
                   ))}
                   {columns.length > 0 && (
                     <td className="whitespace-nowrap px-4 py-3">
-                      <UpdateRecordDialog backendId={backendId} row={row} />
+                      <div className="flex items-center gap-2">
+                        <UpdateRecordDialog backendId={backendId} row={row} />
+                        {relatedUpdate && row[relatedUpdate.idColumn] != null && (
+                          <UpdateRecordDialog
+                            backendId={relatedUpdate.backendId}
+                            row={{ ...row, id: row[relatedUpdate.idColumn] }}
+                            label={relatedUpdate.label}
+                          />
+                        )}
+                      </div>
                     </td>
                   )}
                 </tr>

@@ -63,8 +63,19 @@ export interface ChunkResponseField {
   default?: string | number | boolean | null
 }
 
+export interface ChunkQueryRequirement {
+  chunk: string
+  capability: "canCreate" | "canRead" | "canUpdate" | "canDelete"
+  fields?: string[]
+  allowed: boolean
+}
+
 export interface ChunkQueryDescription {
+  // Whether the current user may run this request at all.
+  allowed: boolean
   requiredCapabilities: string[]
+  // Permissions it also needs on other chunks it touches.
+  alsoRequires: ChunkQueryRequirement[]
   request: Record<string, ChunkRequestField>
   response: Record<string, ChunkResponseField> | null
 }

@@ -14,6 +14,10 @@ export function BulkUploadPage({ backendId, requestName }: { backendId: string; 
   })
 
   const description = metadata?.bulkQueries?.[requestName]
+  // Covers this chunk's own canCreate AND every other chunk the request
+  // also writes (e.g. student-class for "create-with-class").
+  const deniedOn = metadata?.queries?.[requestName]?.alsoRequires.filter((requirement) => !requirement.allowed) ?? []
+  const allowed = metadata?.queries?.[requestName]?.allowed ?? metadata?.permissions?.canCreate !== false
   // Each column's real Postgres type, for date handling - a column the
   // chunk's own table doesn't have (e.g. "academicClassId" on a students
   // upload) is treated as plain text.
@@ -42,9 +46,13 @@ export function BulkUploadPage({ backendId, requestName }: { backendId: string; 
             &quot;{backendId}&quot; has no bulk request named &quot;{requestName}&quot;.
           </p>
         )}
-        {description && metadata?.permissions?.canCreate === false && (
+        {description && !allowed && (
           <p className="rounded-xl border border-admin-border bg-admin-surface px-4 py-6 text-center text-admin-muted">
-            You don&apos;t have permission to create {backendId} records.
+            You don&apos;t have permission to use this upload
+            {deniedOn.length > 0
+              ? ` - it also needs ${deniedOn.map((requirement) => `${requirement.capability} on ${requirement.chunk}`).join(", ")}`
+              : ` - it needs permission to create ${backendId} records`}
+            .
           </p>
         )}
 
@@ -58,7 +66,7 @@ export function BulkUploadPage({ backendId, requestName }: { backendId: string; 
           </p>
         )}
 
-        {description && metadata?.permissions?.canCreate !== false && (
+        {description && allowed && (
           <div className="flex flex-col rounded-xl border border-admin-border bg-admin-surface p-4">
             <BulkUploadPanel
               backendId={backendId}

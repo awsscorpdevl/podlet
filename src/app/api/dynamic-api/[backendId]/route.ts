@@ -5,8 +5,12 @@ import {
   applyInputTypeGuard,
   effectiveMaxItems,
   getPermissionSummary,
+  meetsCapabilities,
+  meetsRequirement,
   type FieldDefinition,
   type FieldType,
+  type PermissionRecord,
+  type QueryRequirement,
 } from "@/lib/compiler/permission-guard"
 import { fetchPermissionRecord } from "@/lib/compiler/live-permission"
 import { compileRawSql } from "@/lib/compiler/raw-sql-compiler"
@@ -74,6 +78,12 @@ export interface ResourceQuery {
   // for anything else) - every already-synced chunk's generated create/
   // delete queries predate this field.
   requiredCapabilities?: ("canCreate" | "canRead" | "canUpdate" | "canDelete" | "none")[]
+  // Permissions this query needs on OTHER chunks it touches - e.g.
+  // students' "create-with-class" also inserts StudentClass rows, so it
+  // needs canCreate on "student-class" too. Each is checked against the
+  // caller's own record on that chunk before any SQL runs; see
+  // permission-guard.ts's QueryRequirement.
+  alsoRequires?: QueryRequirement[]
   // A hand-written raw-SQL query, one entry per round-trip to the DB -
   // see raw-sql-compiler.ts's own comment for the "{{name}}" placeholder
   // syntax. This is the only way a query actually runs now (the DSL
@@ -207,6 +217,52 @@ function findPermissionRecordQuery(resources: ResourceDefinition[]): ResourceQue
   return resources.find((resource) => resource.id === "role-assignment")?.queries.find((query) => query.requestName === "permission-record")
 }
 
+// The caller's PermissionRecord on one chunk, fetched at most once per
+// request however many queries/requirements name that chunk.
+type RecordLoader = (chunkId: string) => Promise<{ resource: ResourceDefinition | undefined; record: PermissionRecord | undefined }>
+
+function createRecordLoader(resources: ResourceDefinition[], userId: string): RecordLoader {
+  const cache = new Map<string, ReturnType<RecordLoader>>()
+  return (chunkId) => {
+    let pending = cache.get(chunkId)
+    if (!pending) {
+      const resource = resources.find((r) => r.id === chunkId)
+      pending = (async () => ({
+        resource,
+        record: resource?.metadata
+          ? await fetchPermissionRecord(
+              getPool(),
+              userId,
+              chunkId,
+              resource.metadata.table,
+              resource.metadata.alias,
+              findPermissionRecordQuery(resources)
+            )
+          : undefined,
+      }))()
+      cache.set(chunkId, pending)
+    }
+    return pending
+  }
+}
+
+// Each of a query's alsoRequires, and whether the caller meets it. A chunk
+// that doesn't exist (or has no table metadata) is never met - fail closed,
+// a renamed/removed chunk shouldn't quietly stop being checked.
+async function evaluateAlsoRequires(
+  query: ResourceQuery | undefined,
+  loadRecord: RecordLoader,
+  isOwner: boolean
+): Promise<(QueryRequirement & { allowed: boolean })[]> {
+  return Promise.all(
+    (query?.alsoRequires ?? []).map(async (requirement) => {
+      const { resource, record } = await loadRecord(requirement.chunk)
+      const allowed = Boolean(resource?.metadata) && meetsRequirement(requirement, resource!.metadata, record, isOwner)
+      return { ...requirement, allowed }
+    })
+  )
+}
+
 // The one place in this route that resolves WHO is calling - every
 // permission-relevant value this route used to trust off the request
 // itself (an "x-user-id" header, a "userId" body/query field) was
@@ -318,9 +374,14 @@ export interface ResponseFieldDescription {
 // What a frontend needs to build the UI for one requestName ("get",
 // "create", "update", "delete", "bulk-create", "create-with-class", ...):
 // what to send, and what comes back. "response" is null for a query with no
-// outputType (its raw result sets come back as-is).
+// outputType (its raw result sets come back as-is). "allowed" is whether
+// THIS user may run it at all - its own chunk's coarse capabilities plus
+// every alsoRequires entry (each with its own "allowed"); per-field checks
+// still happen on the request itself, since they depend on what's sent.
 export interface QueryDescription {
+  allowed: boolean
   requiredCapabilities: NonNullable<ResourceQuery["requiredCapabilities"]>
+  alsoRequires: (QueryRequirement & { allowed: boolean })[]
   request: Record<string, RequestFieldDescription>
   response: Record<string, ResponseFieldDescription> | null
 }
@@ -346,11 +407,21 @@ function describeRequestFields(
   return described
 }
 
-function describeQueries(resource: ResourceDefinition): Record<string, QueryDescription> {
+async function describeQueries(
+  resource: ResourceDefinition,
+  record: PermissionRecord | undefined,
+  loadRecord: RecordLoader,
+  isOwner: boolean
+): Promise<Record<string, QueryDescription>> {
   const described: Record<string, QueryDescription> = {}
   for (const query of resource.queries) {
+    const alsoRequires = await evaluateAlsoRequires(query, loadRecord, isOwner)
     described[query.requestName] = {
+      allowed:
+        meetsCapabilities(query.requestName, query.requiredCapabilities, resource.metadata, record, isOwner) &&
+        alsoRequires.every((requirement) => requirement.allowed),
       requiredCapabilities: query.requiredCapabilities ?? [],
+      alsoRequires,
       request: describeRequestFields(query.inputType),
       response: query.outputType
         ? Object.fromEntries(
@@ -401,16 +472,8 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
   }
 
   try {
-    const record = resource.metadata
-      ? await fetchPermissionRecord(
-          getPool(),
-          session.userId,
-          backendId,
-          resource.metadata.table,
-          resource.metadata.alias,
-          findPermissionRecordQuery(resources)
-        )
-      : undefined
+    const loadRecord = createRecordLoader(resources, session.userId)
+    const { record } = await loadRecord(backendId)
     const permissions = getPermissionSummary(backendId, session.userId, session.isOwner, resource.metadata, record)
     return NextResponse.json({
       id: resource.id,
@@ -419,7 +482,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
       permissions,
       bulkCreate: describeBulkQuery(resource.queries.find((q) => q.requestName === "bulk-create")),
       bulkQueries: describeBulkQueries(resource),
-      queries: describeQueries(resource),
+      queries: await describeQueries(resource, record, loadRecord, session.isOwner),
     })
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "Request failed" }, { status: 400 })
@@ -484,16 +547,21 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     // with no inputType gets back an empty systemContext, so its own
     // "rawPipeline"'s required "{{name}}"s fail loudly at compile time
     // instead of silently running with the wrong data.
-    const record = resource.metadata
-      ? await fetchPermissionRecord(
-          getPool(),
-          session.userId,
-          backendId,
-          resource.metadata.table,
-          resource.metadata.alias,
-          findPermissionRecordQuery(resources)
+    const loadRecord = createRecordLoader(resources, session.userId)
+    const { record } = await loadRecord(backendId)
+
+    // Permissions on the OTHER chunks this query touches (alsoRequires) -
+    // checked before anything runs, so a request that would also write a
+    // table the user can't is refused whole, with nothing saved.
+    for (const requirement of await evaluateAlsoRequires(query, loadRecord, session.isOwner)) {
+      if (!requirement.allowed) {
+        const fields = requirement.fields?.length ? ` (fields: ${requirement.fields.join(", ")})` : ""
+        throw new Error(
+          `permission guard: user "${session.userId}" lacks "${requirement.capability}" on chunk "${requirement.chunk}"${fields}, which requestName "${requestName}" on chunk "${backendId}" also needs`
         )
-      : undefined
+      }
+    }
+
     const systemContext = applyInputTypeGuard(
       backendId,
       requestName,

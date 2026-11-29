@@ -127,6 +127,63 @@ function resolveNamedCapability(
   return true
 }
 
+// Whether this user may run a query at all on its own chunk - the same
+// coarse checks applyInputTypeGuard starts with (including "an explicitly
+// empty requiredCapabilities blocks everyone"), without the per-field ones,
+// which depend on what a request actually sends. For route.ts's GET, so a
+// frontend can hide what the user can't use.
+export function meetsCapabilities(
+  requestName: string,
+  requiredCapabilities: ("canCreate" | "canRead" | "canUpdate" | "canDelete" | "none")[] | undefined,
+  metadata: ResourceTableMetadata | undefined,
+  record: PermissionRecord | undefined,
+  isOwner: boolean
+): boolean {
+  if ((!record && !isOwner) || (requiredCapabilities !== undefined && requiredCapabilities.length === 0)) {
+    return false
+  }
+  return capabilitiesFor(requestName, requiredCapabilities).every((capability) =>
+    resolveNamedCapability(capability, metadata, record, isOwner)
+  )
+}
+
+// Another chunk a query also touches (route.ts's ResourceQuery.
+// alsoRequires) - e.g. students' "create-with-class" also inserts
+// StudentClass rows, so it needs canCreate on "student-class" too, not just
+// on "students". "canCreate"/"canDelete" are whole-chunk checks; "canRead"/
+// "canUpdate" are per-field in this system, so they name the exact columns
+// ("fields", bare names) that must each be readable/updatable.
+export interface QueryRequirement {
+  chunk: string
+  capability: "canCreate" | "canRead" | "canUpdate" | "canDelete"
+  fields?: string[]
+}
+
+// Whether this user meets one requirement on that other chunk - "metadata"
+// and "record" are THAT chunk's, fetched by route.ts. Same precedence rule
+// as everything else here (resolveCapability), and the same fail-closed
+// rule: a normal user with no record on that chunk meets nothing. A
+// canRead/canUpdate requirement naming no fields is a misconfigured query,
+// so it fails rather than passing silently.
+export function meetsRequirement(
+  requirement: QueryRequirement,
+  metadata: ResourceTableMetadata | undefined,
+  record: PermissionRecord | undefined,
+  isOwner: boolean
+): boolean {
+  if (!record && !isOwner) {
+    return false
+  }
+  if (requirement.capability === "canCreate" || requirement.capability === "canDelete") {
+    return resolveNamedCapability(requirement.capability, metadata, record, isOwner)
+  }
+  const fields = requirement.fields ?? []
+  return (
+    fields.length > 0 &&
+    fields.every((field) => resolveFieldCapability(field, requirement.capability as "canRead" | "canUpdate", metadata, record, isOwner))
+  )
+}
+
 // A query's own declared "inputType" (see route.ts's ResourceQuery.
 // inputType) is what drives this guard - no DSL strings, no requestName-
 // shaped guesswork beyond the few genuinely requestName-level
@@ -271,23 +328,17 @@ function resolveTextField(definition: FieldDefinition, requested: unknown): { va
 // requestName-level, below. A query with no inputType (or none of these
 // shapes) gets back an empty systemContext.
 //
-// "create"/"update"/"delete" are the requestNames this function
-// special-cases, not field shapes:
-// - "create": a coarse canCreate check (PermissionRecord has no
-//   per-field "canCreate" the way it has per-field canUpdate - having
-//   create permission at all already implies being able to supply every
-//   field). Completeness (every field actually sent) is handled
-//   generically instead, by marking each of "create"'s fields
-//   "required" in its own inputType.
-// - "update": checks canUpdate per field, but only for fields actually
-//   sent (partial by design, an absent one is fine) and skipping "id"
-//   itself (it's a target, not a value being written - its own
-//   canUpdate is always false, since it's the primary key, so running
-//   it through the same check would reject every update outright). "id"
-//   being required is, again, just its own inputType entry saying so,
-//   not special-cased here.
-// - "delete": a coarse canDelete check, the same shape as "create"'s own
-//   canCreate - PermissionRecord has no per-field "canDelete" either.
+// Permission checks follow what a query declares (requiredCapabilities,
+// falling back to the requestName for older chunks - capabilitiesFor):
+// - canCreate: a coarse whole-chunk check, plus canUpdate on every field
+//   actually sent (PermissionRecord has no per-field "canCreate" - a field
+//   you may not edit is one you may not set either).
+// - canUpdate: canUpdate per field, only for fields actually sent
+//   (partial by design), skipping the primary key (a target, not a value
+//   being written - its canUpdate is always false).
+// - canDelete: a coarse canDelete check - no per-field "canDelete" either.
+// Another chunk the query also touches is its "alsoRequires" (see
+// QueryRequirement), checked by route.ts against that chunk's own record.
 export function applyInputTypeGuard(
   chunkId: string,
   requestName: string,
@@ -351,28 +402,61 @@ export function applyInputTypeGuard(
   // needs, and a capability beyond canCreate/canDelete (e.g. "sync")
   // resolves against its own independent override instead of either of
   // those (resolveNamedCapability's own comment).
-  for (const capability of capabilitiesFor(requestName, requiredCapabilities)) {
+  const capabilities = capabilitiesFor(requestName, requiredCapabilities)
+  for (const capability of capabilities) {
     const allowed = resolveNamedCapability(capability, metadata, record, isOwner)
     if (!allowed) {
       throw new Error(`permission guard: user "${userId}" lacks "${capability}" for requestName "${requestName}" on chunk "${chunkId}"`)
     }
   }
 
-  // "update" is the one requestName that still needs its own special
-  // handling, not just a coarse capability check - it's a per-field
-  // canUpdate check, and only for fields actually sent (partial update
-  // by design).
-  if (requestName === "update") {
-    for (const [key, definition] of entries) {
-      if (key === "id" || definition.source !== "client" || definition.type !== "TEXT" || definition.actionBeforeSetValue) {
-        continue
-      }
-      const requested = raw[key]
-      if (typeof requested === "undefined") {
-        continue
+  // Per-field write check, for any query that writes - decided by what it
+  // declares (canUpdate/canCreate), not by its requestName, so a hand-
+  // authored "update-with-class" is checked exactly like "update". Every
+  // value the client actually sends for one of THIS chunk's columns (top-
+  // level, or inside any ROW_LIST row) needs canUpdate on that column - on
+  // create too: a field you may not edit is a field you may not set. Only
+  // values actually sent count (partial update / blank Excel cells are
+  // fine). Skipped: the primary key (a target, never a written value - its
+  // canUpdate is always false), server-set fields (actionBeforeSetValue),
+  // and keys that aren't this chunk's columns (another table's - covered
+  // by the query's own alsoRequires, checked by route.ts). On a create, an
+  // empty string counts as "left blank", not set - a single "create" must
+  // send every column (its INSERT lists them all), so the create dialog
+  // sends "" for each one left empty. On an update, "" clears the field,
+  // so it's checked like any other value.
+  const isUpdate = requestName === "update" || capabilities.includes("canUpdate")
+  if (isUpdate || capabilities.includes("canCreate")) {
+    const writableColumns = new Map((metadata?.columns ?? []).map((column) => [column.column, column]))
+    const assertWritable = (key: string, definition: FieldDefinition, value: unknown) => {
+      const column = writableColumns.get(key)
+      if (
+        typeof value === "undefined" ||
+        (!isUpdate && value === "") ||
+        !column ||
+        column.keyType === "primary" ||
+        definition.actionBeforeSetValue
+      ) {
+        return
       }
       if (!resolveFieldCapability(key, "canUpdate", metadata, record, isOwner)) {
-        throw new Error(`permission guard: user "${userId}" cannot update field "${key}" on chunk "${chunkId}"`)
+        throw new Error(`permission guard: user "${userId}" cannot set field "${key}" on chunk "${chunkId}"`)
+      }
+    }
+    for (const [key, definition] of entries) {
+      if (definition.source !== "client") {
+        continue
+      }
+      if (definition.type === "TEXT") {
+        assertWritable(key, definition, raw[key])
+      } else if (definition.type === "ROW_LIST" && Array.isArray(raw[key])) {
+        for (const [itemKey, itemDefinition] of Object.entries(definition.itemFields ?? {})) {
+          const sent = (raw[key] as unknown[]).find((row) => {
+            const value = typeof row === "object" && row !== null ? (row as Record<string, unknown>)[itemKey] : undefined
+            return typeof value !== "undefined" && (isUpdate || value !== "")
+          })
+          assertWritable(itemKey, itemDefinition, sent === undefined ? undefined : (sent as Record<string, unknown>)[itemKey])
+        }
       }
     }
   }

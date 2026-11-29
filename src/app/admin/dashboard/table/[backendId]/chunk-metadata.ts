@@ -47,6 +47,28 @@ export interface ChunkBulkCreate {
   maxItems: number
 }
 
+// Mirror route.ts's own QueryDescription (and its request/response field
+// types) - same server-only reason as ChunkPermissions above.
+export interface ChunkRequestField {
+  type: string
+  required: boolean
+  default?: string | number
+  itemFields?: Record<string, ChunkRequestField>
+  maxItems?: number
+}
+
+export interface ChunkResponseField {
+  type: "ROW_LIST" | "ROW" | "VALUE" | "VALUE_LIST"
+  cast?: "INTEGER" | "NUMBER" | "BOOLEAN" | "TEXT"
+  default?: string | number | boolean | null
+}
+
+export interface ChunkQueryDescription {
+  requiredCapabilities: string[]
+  request: Record<string, ChunkRequestField>
+  response: Record<string, ChunkResponseField> | null
+}
+
 export interface ChunkMetadata {
   table: string
   alias: string
@@ -60,6 +82,8 @@ export interface ChunkMetadata {
   // Every query that takes rows (bulk-create and any hand-authored one,
   // e.g. students' "create-with-class"), keyed by requestName.
   bulkQueries?: Record<string, ChunkBulkCreate>
+  // Every query, keyed by requestName: what to send and what comes back.
+  queries?: Record<string, ChunkQueryDescription>
 }
 
 // A row's own keys are bare column names now ("name", not "S.name" - the
@@ -97,5 +121,6 @@ export async function fetchChunkMetadata(backendId: string): Promise<ChunkMetada
     tableType: body.tableType,
     bulkCreate: body.bulkCreate,
     bulkQueries: body.bulkQueries,
+    queries: body.queries,
   }
 }

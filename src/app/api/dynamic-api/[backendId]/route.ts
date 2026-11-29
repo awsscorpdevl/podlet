@@ -6,6 +6,7 @@ import {
   effectiveMaxItems,
   getPermissionSummary,
   type FieldDefinition,
+  type FieldType,
 } from "@/lib/compiler/permission-guard"
 import { fetchPermissionRecord } from "@/lib/compiler/live-permission"
 import { compileRawSql } from "@/lib/compiler/raw-sql-compiler"
@@ -294,6 +295,80 @@ function describeBulkQueries(resource: ResourceDefinition): Record<string, BulkC
   return described
 }
 
+// One request body field a client may send - "system" fields and ones the
+// server always overrides (actionBeforeSetValue, e.g. "createdAt") are left
+// out, since sending them changes nothing.
+export interface RequestFieldDescription {
+  type: FieldType
+  required: boolean
+  default?: string | number
+  // ROW_LIST only: one row's own fields, and the row cap the guard enforces.
+  itemFields?: Record<string, RequestFieldDescription>
+  maxItems?: number
+}
+
+// One response key, from the query's own outputType - "from"/"column" (which
+// result set and column the SQL fills it from) are internal, so left out.
+export interface ResponseFieldDescription {
+  type: OutputField["type"]
+  cast?: OutputField["cast"]
+  default?: OutputField["default"]
+}
+
+// What a frontend needs to build the UI for one requestName ("get",
+// "create", "update", "delete", "bulk-create", "create-with-class", ...):
+// what to send, and what comes back. "response" is null for a query with no
+// outputType (its raw result sets come back as-is).
+export interface QueryDescription {
+  requiredCapabilities: NonNullable<ResourceQuery["requiredCapabilities"]>
+  request: Record<string, RequestFieldDescription>
+  response: Record<string, ResponseFieldDescription> | null
+}
+
+function describeRequestFields(
+  inputType: Record<string, FieldDefinition> | undefined
+): Record<string, RequestFieldDescription> {
+  const described: Record<string, RequestFieldDescription> = {}
+  for (const [key, definition] of Object.entries(inputType ?? {})) {
+    if (definition.source !== "client" || definition.actionBeforeSetValue) {
+      continue
+    }
+    described[key] = {
+      type: definition.type,
+      required: Boolean(definition.required),
+      ...(definition.default !== undefined && { default: definition.default }),
+      ...(definition.type === "ROW_LIST" && {
+        itemFields: describeRequestFields(definition.itemFields),
+        maxItems: effectiveMaxItems(definition),
+      }),
+    }
+  }
+  return described
+}
+
+function describeQueries(resource: ResourceDefinition): Record<string, QueryDescription> {
+  const described: Record<string, QueryDescription> = {}
+  for (const query of resource.queries) {
+    described[query.requestName] = {
+      requiredCapabilities: query.requiredCapabilities ?? [],
+      request: describeRequestFields(query.inputType),
+      response: query.outputType
+        ? Object.fromEntries(
+            Object.entries(query.outputType).map(([key, field]) => [
+              key,
+              {
+                type: field.type,
+                ...(field.cast && { cast: field.cast }),
+                ...(field.default !== undefined && { default: field.default }),
+              },
+            ])
+          )
+        : null,
+    }
+  }
+  return described
+}
+
 // GET is only ever "meta" now - the resource's own declared "metadata"
 // (table/alias/columns, each with dataType/keyType/backendChunkReference
 // - see ResourceTableMetadata), returned straight from what
@@ -344,6 +419,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
       permissions,
       bulkCreate: describeBulkQuery(resource.queries.find((q) => q.requestName === "bulk-create")),
       bulkQueries: describeBulkQueries(resource),
+      queries: describeQueries(resource),
     })
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "Request failed" }, { status: 400 })

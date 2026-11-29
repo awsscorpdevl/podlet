@@ -37,9 +37,8 @@ const TABLES = [
 // rather than app data, same reasoning that already put "Users" here.
 const TEAM_TABLES = [
   { title: "Users", url: "/admin/dashboard/table/user" },
-  { title: "Roles", url: "/admin/dashboard/table/roles" },
-  { title: "Role Assignments", url: "/admin/auth/access-management/role-assignment" },
   { title: "Group Roles", url: "/admin/auth/access-management/group-roles" },
+  { title: "App User Roles", url: "/admin/auth/access-management/app-user-roles" },
   { title: "Tables", url: "/admin/auth/access-management/tables" },
 ]
 

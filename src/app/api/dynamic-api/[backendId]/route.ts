@@ -12,10 +12,12 @@ import {
   type PermissionRecord,
   type QueryRequirement,
 } from "@/lib/compiler/permission-guard"
-import { fetchPermissionRecord } from "@/lib/compiler/live-permission"
 import { compileRawSql } from "@/lib/compiler/raw-sql-compiler"
 import { shapeOutput, type OutputField } from "@/lib/compiler/output-shaper"
 import { getPool } from "@/lib/db/pool"
+import type { PoolClient } from "pg"
+import { readRolePrivileges, resolveAppUserRole, runAsAppUser } from "@/lib/rbac/as-group-role"
+import { GroupRoleError } from "@/lib/rbac/group-roles"
 import { SESSION_COOKIE_NAME, SessionStoreUnavailableError, getSession } from "@/lib/auth/session"
 
 // This route no longer runs anything through the DSL compiler
@@ -191,12 +193,8 @@ export interface ResourceDefinition {
 // just against a fetched list instead of a hardcoded one.
 const ORCHESTRATION_BACKEND_URL = process.env.ORCHESTRATION_BACKEND_URL ?? "http://localhost:8001"
 
-// Every resource definition in one fetch - both the one this request is
-// actually about AND (see GET/POST below) role-assignment's own
-// "permission-record" query, which live-permission.ts needs to compute
-// the caller's live PermissionRecord. One fetch serves both lookups
-// instead of two, since orchestration-backend already hands back the
-// whole list regardless of how many of them get used.
+// Every resource definition in one fetch - the one this request is about,
+// plus any other chunk a query's alsoRequires names.
 async function fetchAllResources(): Promise<ResourceDefinition[]> {
   const res = await fetch(`${ORCHESTRATION_BACKEND_URL}/backend-chunks`, { cache: "no-store" })
   if (!res.ok) {
@@ -206,22 +204,19 @@ async function fetchAllResources(): Promise<ResourceDefinition[]> {
   return body.data
 }
 
-// role-assignment's own "permission-record" query (see orchestration-
-// backend's buildRoleAssignmentPermissionQuery) - the SQL that computes
-// a user's live PermissionRecord lives in the chunk, same as every other
-// query in this app, not hand-written in application code. Looked up
-// from an already-fetched resource list (not its own separate fetch) so
-// computing permissions for, say, a "user" request doesn't cost a
-// second round-trip to orchestration-backend on top of the first.
-function findPermissionRecordQuery(resources: ResourceDefinition[]): ResourceQuery | undefined {
-  return resources.find((resource) => resource.id === "role-assignment")?.queries.find((query) => query.requestName === "permission-record")
-}
-
-// The caller's PermissionRecord on one chunk, fetched at most once per
-// request however many queries/requirements name that chunk.
+// The caller's PermissionRecord on one chunk, for the guard.
+//   - Owner: none - the guard lets an owner do everything (chunk-level
+//     overrides still win), and their SQL runs as the app's own DB user.
+//   - Member: built from their group role's real Postgres privileges on the
+//     chunk's table (see readRolePrivileges) - so the guard asks for exactly
+//     the columns the role may read (permittedFields) and refuses a write
+//     early with a clear message. A member with no group role for the table
+//     gets none, which the guard refuses (fail closed).
+// The member's SQL then runs AS that role (runMemberPipeline below), so
+// Postgres also applies its row rules - the guard can't see those.
 type RecordLoader = (chunkId: string) => Promise<{ resource: ResourceDefinition | undefined; record: PermissionRecord | undefined }>
 
-function createRecordLoader(resources: ResourceDefinition[], userId: string): RecordLoader {
+function createRecordLoader(resources: ResourceDefinition[], session: { userId: string; isOwner: boolean }): RecordLoader {
   const cache = new Map<string, ReturnType<RecordLoader>>()
   return (chunkId) => {
     let pending = cache.get(chunkId)
@@ -229,20 +224,34 @@ function createRecordLoader(resources: ResourceDefinition[], userId: string): Re
       const resource = resources.find((r) => r.id === chunkId)
       pending = (async () => ({
         resource,
-        record: resource?.metadata
-          ? await fetchPermissionRecord(
-              getPool(),
-              userId,
-              chunkId,
-              resource.metadata.table,
-              resource.metadata.alias,
-              findPermissionRecordQuery(resources)
-            )
-          : undefined,
+        record: resource?.metadata && !session.isOwner ? await memberRecord(chunkId, resource.metadata, session.userId) : undefined,
       }))()
       cache.set(chunkId, pending)
     }
     return pending
+  }
+}
+
+async function memberRecord(
+  chunkId: string,
+  metadata: ResourceTableMetadata,
+  userId: string
+): Promise<PermissionRecord | undefined> {
+  const resolved = await resolveAppUserRole(userId, metadata.table)
+  if (!resolved) {
+    return undefined
+  }
+  const privileges = await readRolePrivileges(
+    resolved.roleName,
+    metadata.table,
+    metadata.columns.map((column) => column.column)
+  )
+  return {
+    chunkId,
+    userId,
+    canCreate: privileges.canCreate,
+    canDelete: privileges.canDelete,
+    fields: Object.entries(privileges.columns).map(([column, flags]) => ({ field: `${metadata.alias}.${column}`, ...flags })),
   }
 }
 
@@ -290,21 +299,48 @@ async function requireSession(): Promise<{ userId: string; isOwner: boolean } | 
 }
 
 // Compiles and runs every entry of a query's own "rawPipeline" in order,
-// wrapping each one's rows into the response array - shared by both GET
-// and POST below, since neither differs in this part.
+// wrapping each one's rows into the response array. "db" is what runs them:
+// the pool for an owner, or a member's role-switched transaction (see
+// runPipelineFor).
 export async function runRawPipeline(
   rawPipeline: string[],
   inputType: Record<string, FieldDefinition> | undefined,
-  systemContext: Record<string, unknown>
+  systemContext: Record<string, unknown>,
+  db: Pick<PoolClient, "query"> = getPool()
 ) {
   const results: unknown[][] = []
   for (const sqlTemplate of rawPipeline) {
     const { sql, params } = compileRawSql(sqlTemplate, inputType, systemContext)
       console.log("runChunk SQL", sql, "params", params)
-    const result = await getPool().query(sql, params)
+    const result = await db.query(sql, params)
     results.push(result.rows)
   }
   return results
+}
+
+// Runs an already-guarded pipeline the way the caller is allowed to:
+//   - owner: straight on the pool, as the app's own DB user (as before);
+//   - member: inside their group role -
+//       BEGIN; SET LOCAL ROLE <role>; set_config('app.user_id', <key>, true);
+//       ...every rawPipeline entry...; COMMIT;
+//     so Postgres applies the role's column permissions AND row rules, and
+//     every entry runs in that one transaction (all or nothing).
+async function runPipelineFor(
+  session: { userId: string; isOwner: boolean },
+  table: string | undefined,
+  query: ResourceQuery & { rawPipeline: string[] },
+  systemContext: Record<string, unknown>
+) {
+  if (session.isOwner) {
+    return runRawPipeline(query.rawPipeline, query.inputType, systemContext)
+  }
+  if (!table) {
+    // A chunk with no single table has no group role to run as.
+    throw new GroupRoleError("This resource can only be used by the account owner.", 403)
+  }
+  return runAsAppUser(session.userId, table, (client) =>
+    runRawPipeline(query.rawPipeline, query.inputType, systemContext, client)
+  )
 }
 
 // What a bulk-upload UI needs to know about this resource's own
@@ -472,7 +508,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
   }
 
   try {
-    const loadRecord = createRecordLoader(resources, session.userId)
+    const loadRecord = createRecordLoader(resources, session)
     const { record } = await loadRecord(backendId)
     const permissions = getPermissionSummary(backendId, session.userId, session.isOwner, resource.metadata, record)
     return NextResponse.json({
@@ -547,7 +583,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     // with no inputType gets back an empty systemContext, so its own
     // "rawPipeline"'s required "{{name}}"s fail loudly at compile time
     // instead of silently running with the wrong data.
-    const loadRecord = createRecordLoader(resources, session.userId)
+    const loadRecord = createRecordLoader(resources, session)
     const { record } = await loadRecord(backendId)
 
     // Permissions on the OTHER chunks this query touches (alsoRequires) -
@@ -579,7 +615,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (!query?.rawPipeline) {
       throw new Error(`resource "${resource.id}" has no "${requestName}" rawPipeline query`)
     }
-    const results = await runRawPipeline(query.rawPipeline, query.inputType, systemContext)
+    // The guard above has checked the chunk-level rules (capabilities,
+    // per-field read/update, alsoRequires, inputType); now the SQL itself
+    // runs - for a member, inside their group role (row rules apply).
+    const results = await runPipelineFor(session, resource.metadata?.table, { ...query, rawPipeline: query.rawPipeline }, systemContext)
     return NextResponse.json(
       query.outputType ? shapeOutput(query.outputType, results, `${backendId}/${requestName}`) : results
     )
@@ -589,11 +628,28 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (error instanceof RowListValidationError) {
       return NextResponse.json({ error: error.message, field: error.field, rowErrors: error.rowErrors }, { status: 422 })
     }
+    // No group role for this member, or a chunk only the owner can use.
+    if (error instanceof GroupRoleError) {
+      return NextResponse.json({ error: error.message }, { status: error.status })
+    }
     // A value Postgres couldn't store as its column's own type - its raw
     // message ('date/time field value out of range: "26-01-2022"') says
     // which value but not what to do about it.
     const pgCode = (error as { code?: unknown })?.code
     const pgMessage = error instanceof Error ? error.message : ""
+    // The member's group role refused it inside Postgres: a privilege the
+    // role lacks (e.g. on a table the SQL also touches), or a row rule
+    // ("new row violates row-level security policy").
+    if (pgCode === "42501") {
+      return NextResponse.json(
+        {
+          error: /row-level security/i.test(pgMessage)
+            ? "Your role's row rules don't allow this row."
+            : `Your role isn't allowed to do this (${pgMessage}).`,
+        },
+        { status: 403 }
+      )
+    }
     if (pgCode === "22007" || pgCode === "22008") {
       return NextResponse.json(
         { error: `A date or time isn't in a format the database accepts (${pgMessage}). Use YYYY-MM-DD, e.g. 2022-01-26.` },

@@ -5,12 +5,10 @@ export interface SortField {
   direction: string
 }
 
-// Was permission-db.ts's own static, hardcoded, single-demo-user table -
-// now built live, per request, from a user's own RoleAssignment ->
-// TableAccess -> FieldAccess rows (see live-permission.ts's own
-// fetchPermissionRecord). Kept as the exact same shape so nothing below
-// has to change how it READS a record, only where route.ts gets one from
-// before calling in here. "field" is "alias.column" (e.g. "U.email"),
+// A user's per-chunk permissions. Used to be built from the RoleAssignment
+// -> TableAccess -> FieldAccess tables, which are gone - route.ts passes
+// none for now (owner-only, see its createRecordLoader) until members move
+// onto Postgres group roles. Kept so the guard's rules stay in one place. "field" is "alias.column" (e.g. "U.email"),
 // matching "permittedFields"'s own alias-qualified column refs.
 export interface FieldPermission {
   field: string
@@ -347,11 +345,8 @@ export function applyInputTypeGuard(
   userId: string,
   isOwner: boolean,
   metadata: ResourceTableMetadata | undefined,
-  // Fetched live by route.ts (live-permission.ts's own
-  // fetchPermissionRecord) before this is ever called - this function
-  // itself does no DB/IO of its own, same as before, just reads whatever
-  // record the caller already resolved instead of looking one up in a
-  // static table.
+  // Resolved by route.ts before this is called (currently always
+  // undefined - owner-only, see PermissionRecord). No DB/IO here.
   record: PermissionRecord | undefined,
   requiredCapabilities?: ("canCreate" | "canRead" | "canUpdate" | "canDelete" | "none")[]
 ): Record<string, unknown> {

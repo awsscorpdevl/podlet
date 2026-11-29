@@ -1,4 +1,4 @@
-import { QueryProvider } from "../role-assignment/query-provider"
+import { QueryProvider } from "@/app/admin/dashboard/table/[backendId]/query-provider"
 import { TablesOverview } from "./tables-overview"
 
 // Team -> Tables: every database table and its columns (see

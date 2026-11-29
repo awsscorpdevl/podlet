@@ -1,4 +1,4 @@
-import { QueryProvider } from "../role-assignment/query-provider"
+import { QueryProvider } from "@/app/admin/dashboard/table/[backendId]/query-provider"
 import { GroupRolesManager } from "./group-roles-manager"
 
 // Team -> Group Roles: create and list the Postgres group roles this app

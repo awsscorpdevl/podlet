@@ -39,6 +39,8 @@ const TEAM_TABLES = [
   { title: "Users", url: "/admin/dashboard/table/user" },
   { title: "Roles", url: "/admin/dashboard/table/roles" },
   { title: "Role Assignments", url: "/admin/auth/access-management/role-assignment" },
+  { title: "Group Roles", url: "/admin/auth/access-management/group-roles" },
+  { title: "Tables", url: "/admin/auth/access-management/tables" },
 ]
 
 // "Team" (who-can-access-what) is only offered to the account owner -

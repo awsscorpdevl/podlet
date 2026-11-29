@@ -1,4 +1,4 @@
-import { escapeIdentifier, type PoolClient } from "pg"
+import { escapeIdentifier, escapeLiteral, type PoolClient } from "pg"
 import { getPool } from "@/lib/db/pool"
 import { GroupRoleError, listGroupRoles } from "@/lib/rbac/group-roles"
 import { APP_USER_SETTING } from "@/lib/rbac/row-policies"
@@ -25,18 +25,30 @@ export async function runAsGroupRole<T>(
     throw new GroupRoleError(`No group role named "${role}" was created here.`, 404)
   }
   const client = await getPool().connect()
+  // Server-console trace of the wrapper, so the statements actually run can
+  // be read (and pasted into a SQL editor) - fn's own queries are logged by
+  // whatever runs them (route.ts's runRawPipeline logs "runChunk SQL").
+  const log = (line: string) => console.log(`[as-group-role] ${line}`)
   try {
     await ensureCanSwitchTo(client, role)
+    log("BEGIN;")
     await client.query("BEGIN")
-    await client.query(`SET LOCAL ROLE ${escapeIdentifier(role)}`)
+    const setRole = `SET LOCAL ROLE ${escapeIdentifier(role)};`
+    log(setRole)
+    await client.query(setRole)
     if (userId !== null) {
       // true = for this transaction only.
+      log(`SELECT set_config('${APP_USER_SETTING}', ${escapeLiteral(userId)}, true);`)
       await client.query("SELECT set_config($1, $2, true)", [APP_USER_SETTING, userId])
+    } else {
+      log(`-- ${APP_USER_SETTING} not set (no key for this table): "is the current user" rules match no rows`)
     }
     const result = await fn(client)
+    log("COMMIT;")
     await client.query("COMMIT")
     return result
   } catch (error) {
+    log(`ROLLBACK; -- ${error instanceof Error ? error.message : String(error)}`)
     await client.query("ROLLBACK").catch(() => {})
     throw error
   } finally {
@@ -60,8 +72,12 @@ export async function runAsAppUser<T>(
 ): Promise<T> {
   const resolved = await resolveAppUserRole(appUserId, table)
   if (!resolved) {
+    console.log(`[as-group-role] user ${appUserId} on "${table}": no group role - refused`)
     throw new GroupRoleError(`User "${appUserId}" has no group role - add one under Team → App User Roles.`, 403)
   }
+  console.log(
+    `[as-group-role] user ${appUserId} on "${table}": role "${resolved.roleName}", app.user_id ${resolved.appUserId ?? "(none)"}`
+  )
   return runAsGroupRole(resolved.roleName, resolved.appUserId, fn)
 }
 

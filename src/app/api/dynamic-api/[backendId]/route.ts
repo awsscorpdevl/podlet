@@ -332,6 +332,7 @@ async function runPipelineFor(
   systemContext: Record<string, unknown>
 ) {
   if (session.isOwner) {
+    console.log(`[as-group-role] ${query.requestName}: owner - runs as the app's DB user, no role switch`)
     return runRawPipeline(query.rawPipeline, query.inputType, systemContext)
   }
   if (!table) {

@@ -16,8 +16,7 @@ import { compileRawSql } from "@/lib/compiler/raw-sql-compiler"
 import { shapeOutput, type OutputField } from "@/lib/compiler/output-shaper"
 import { getPool } from "@/lib/db/pool"
 import type { PoolClient } from "pg"
-import { readRolePrivileges, resolveAppUserRole, runAsAppUser } from "@/lib/rbac/as-group-role"
-import { GroupRoleError } from "@/lib/rbac/group-roles"
+import { RbacRuntimeError, readRolePrivileges, resolveUserRole, runAsAppUser } from "@/lib/rbac/as-group-role"
 import { SESSION_COOKIE_NAME, SessionStoreUnavailableError, getSession } from "@/lib/auth/session"
 
 // This route no longer runs anything through the DSL compiler
@@ -237,7 +236,7 @@ async function memberRecord(
   metadata: ResourceTableMetadata,
   userId: string
 ): Promise<PermissionRecord | undefined> {
-  const resolved = await resolveAppUserRole(userId, metadata.table)
+  const resolved = await resolveUserRole(userId, metadata.table)
   if (!resolved) {
     return undefined
   }
@@ -337,7 +336,7 @@ async function runPipelineFor(
   }
   if (!table) {
     // A chunk with no single table has no group role to run as.
-    throw new GroupRoleError("This resource can only be used by the account owner.", 403)
+    throw new RbacRuntimeError("This resource can only be used by the account owner.", 403)
   }
   return runAsAppUser(session.userId, table, (client) =>
     runRawPipeline(query.rawPipeline, query.inputType, systemContext, client)
@@ -630,7 +629,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       return NextResponse.json({ error: error.message, field: error.field, rowErrors: error.rowErrors }, { status: 422 })
     }
     // No group role for this member, or a chunk only the owner can use.
-    if (error instanceof GroupRoleError) {
+    if (error instanceof RbacRuntimeError) {
       return NextResponse.json({ error: error.message }, { status: error.status })
     }
     // A value Postgres couldn't store as its column's own type - its raw

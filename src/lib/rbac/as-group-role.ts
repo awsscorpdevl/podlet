@@ -1,110 +1,95 @@
-import { escapeIdentifier, escapeLiteral, type PoolClient } from "pg"
+import { escapeIdentifier, type PoolClient } from "pg"
 import { getPool } from "@/lib/db/pool"
-import { GroupRoleError, listGroupRoles } from "@/lib/rbac/group-roles"
-import { APP_USER_SETTING } from "@/lib/rbac/row-policies"
-import { listAppUserRoles } from "@/lib/rbac/app-user-roles"
 
-// Runs queries the way a signed-in user's requests should, so the group
-// role's column permissions AND row rules all apply:
+// Runs a member's request inside their Postgres group role, so the role's
+// table/column permissions AND row policies all apply:
+//
 //   BEGIN;
-//   SET LOCAL ROLE teacher;
-//   SELECT set_config('app.user_id', '<userId>', true);
-//   ...fn's queries...
+//   SET LOCAL ROLE teacher;                                -- the group
+//   SELECT set_config('app.user_id', 'USR-00002', true);   -- the signed-in user
+//   ...the request's SQL...
 //   COMMIT;
+//
 // Both settings end with the transaction, so the pooled connection goes
-// back clean. Example:
-//   const rows = await runAsGroupRole("teacher", session.userId, (client) =>
-//     client.query('SELECT * FROM "Students"').then((r) => r.rows))
-export async function runAsGroupRole<T>(
-  role: string,
-  userId: string | null,
-  fn: (client: PoolClient) => Promise<T>
-): Promise<T> {
-  // Only roles created here - never a Postgres/Neon role.
-  if (!(await listGroupRoles()).some((r) => r.name === role)) {
-    throw new GroupRoleError(`No group role named "${role}" was created here.`, 404)
-  }
-  const client = await getPool().connect()
-  // Server-console trace of the wrapper, so the statements actually run can
-  // be read (and pasted into a SQL editor) - fn's own queries are logged by
-  // whatever runs them (route.ts's runRawPipeline logs "runChunk SQL").
-  const log = (line: string) => console.log(`[as-group-role] ${line}`)
-  try {
-    await ensureCanSwitchTo(client, role)
-    log("BEGIN;")
-    await client.query("BEGIN")
-    const setRole = `SET LOCAL ROLE ${escapeIdentifier(role)};`
-    log(setRole)
-    await client.query(setRole)
-    if (userId !== null) {
-      // true = for this transaction only.
-      log(`SELECT set_config('${APP_USER_SETTING}', ${escapeLiteral(userId)}, true);`)
-      await client.query("SELECT set_config($1, $2, true)", [APP_USER_SETTING, userId])
-    } else {
-      log(`-- ${APP_USER_SETTING} not set (no key for this table): "is the current user" rules match no rows`)
-    }
-    const result = await fn(client)
-    log("COMMIT;")
-    await client.query("COMMIT")
-    return result
-  } catch (error) {
-    log(`ROLLBACK; -- ${error instanceof Error ? error.message : String(error)}`)
-    await client.query("ROLLBACK").catch(() => {})
-    throw error
-  } finally {
-    client.release()
+// back clean. Roles, their permissions and row policies are created in
+// orchestration's Access page (its RBAC module); which role a user acts as
+// comes from their scopes in rbac.role_scope (podlet's Team -> Scopes page).
+
+// The setting policies read: always the signed-in user's own id, which is
+// what orchestration's "is current user" and "in scope of" policies (and
+// rbac.role_scope) compare against.
+export const APP_USER_SETTING = "app.user_id"
+
+/** A refusal with its HTTP status (no group role, unknown group, ...). */
+export class RbacRuntimeError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number
+  ) {
+    super(message)
   }
 }
 
-// The same, but worked out from the AppUserRole table: the app user's group
-// role, and as app.user_id the key mapped for THIS table in their
-// tableObjectId ({ "Students": "STU00001" } -> 'STU00001' for Students). A
-// table with no mapped key runs with app.user_id unset, so "is the current
-// user" rules match nothing there. Example:
-//   const rows = await runAsAppUser(session.userId, "Students", (client) =>
-//     client.query('SELECT * FROM "Students"').then((r) => r.rows))
-// A user with no AppUserRole row is refused. A user with several roles uses
-// the one whose tableObjectId maps this table, else the oldest.
-export async function runAsAppUser<T>(
-  appUserId: string,
-  table: string,
-  fn: (client: PoolClient) => Promise<T>
-): Promise<T> {
-  const resolved = await resolveAppUserRole(appUserId, table)
-  if (!resolved) {
-    console.log(`[as-group-role] user ${appUserId} on "${table}": no group role - refused`)
-    throw new GroupRoleError(`User "${appUserId}" has no group role - add one under Team → App User Roles.`, 403)
+/**
+ * The group role a user acts as on this table - taken from their scopes
+ * (rbac.role_scope, managed on podlet's Scopes page): a user acts as a role
+ * they have scope rows in. With scopes in more than one role, the first of:
+ *   1. a role with a scope on this very table (it's the root)
+ *   2. their only role
+ *   3. a role that has any permission on this table (GRANT, from orchestration)
+ *   4. the first by name
+ * null when the user has no scope rows at all, or RBAC isn't enabled (no
+ * rbac.role_scope yet) - the request is then refused.
+ */
+export async function resolveUserRole(appUserId: string, table: string): Promise<{ roleName: string } | null> {
+  const pool = getPool()
+  const scopeTable = await pool.query<{ exists: boolean }>(`SELECT to_regclass('rbac.role_scope') IS NOT NULL AS exists`)
+  if (!scopeTable.rows[0]?.exists) {
+    return null
   }
-  console.log(
-    `[as-group-role] user ${appUserId} on "${table}": role "${resolved.roleName}", app.user_id ${resolved.appUserId ?? "(none)"}`
+  const result = await pool.query<{ roleName: string; scopesThisTable: boolean; canUseTable: boolean }>(
+    `SELECT s.role_name AS "roleName",
+            bool_or(s.root_table = $2) AS "scopesThisTable",
+            COALESCE(bool_or(
+              r.oid IS NOT NULL AND to_regclass(format('public.%I', $2::text)) IS NOT NULL AND (
+                has_table_privilege(r.oid, to_regclass(format('public.%I', $2::text)), 'SELECT,INSERT,UPDATE,DELETE')
+                OR has_any_column_privilege(r.oid, to_regclass(format('public.%I', $2::text)), 'SELECT,INSERT,UPDATE'))
+            ), false) AS "canUseTable"
+       FROM rbac.role_scope s
+       LEFT JOIN pg_roles r ON r.rolname = s.role_name
+      WHERE s.user_id = $1
+      GROUP BY s.role_name
+      ORDER BY s.role_name`,
+    [appUserId, table]
   )
-  return runAsGroupRole(resolved.roleName, resolved.appUserId, fn)
+  const roles = result.rows
+  const chosen =
+    roles.find((role) => role.scopesThisTable) ??
+    (roles.length === 1 ? roles[0] : undefined) ??
+    roles.find((role) => role.canUseTable) ??
+    roles[0]
+  return chosen ? { roleName: chosen.roleName } : null
 }
 
-// Which group role a user acts as on one table, and the app.user_id for it
-// (null when their mapping has no key for this table) - the one rule both
-// runAsAppUser and the dynamic API's permission check use, so they always
-// pick the same role. null when the user has no AppUserRole at all.
-export async function resolveAppUserRole(
-  appUserId: string,
-  table: string
-): Promise<{ roleName: string; appUserId: string | null } | null> {
-  const mappings = (await listAppUserRoles(appUserId)).reverse() // oldest first
-  const mapping = mappings.find((m) => table in m.tableObjectId) ?? mappings[0]
-  return mapping ? { roleName: mapping.roleName, appUserId: mapping.tableObjectId[table] ?? null } : null
-}
-
-// What the role may do on one table, as Postgres itself answers it (its own
-// grants, plus anything inherited from roles it belongs to): INSERT/DELETE
-// for the whole row, SELECT/UPDATE per column. Row rules aren't part of it -
-// those can only be applied by running the query as the role.
+/**
+ * What the role may do on one table, as Postgres itself answers it (its own
+ * grants, plus anything inherited): INSERT/DELETE for the whole row,
+ * SELECT/UPDATE per column. Row policies aren't part of it - those only
+ * apply by running the query as the role.
+ */
 export async function readRolePrivileges(
   roleName: string,
   table: string,
   columns: string[]
 ): Promise<{ canCreate: boolean; canDelete: boolean; columns: Record<string, { canRead: boolean; canUpdate: boolean }> }> {
   const tableRef = `public.${escapeIdentifier(table)}`
-  const result = await getPool().query<{ column: string; canRead: boolean; canUpdate: boolean; canCreate: boolean; canDelete: boolean }>(
+  const result = await getPool().query<{
+    column: string
+    canRead: boolean
+    canUpdate: boolean
+    canCreate: boolean
+    canDelete: boolean
+  }>(
     `SELECT c AS column,
             has_column_privilege($1, $2, c, 'SELECT') AS "canRead",
             has_column_privilege($1, $2, c, 'UPDATE') AS "canUpdate",
@@ -120,9 +105,81 @@ export async function readRolePrivileges(
   }
 }
 
-// New roles are granted to the app's DB user "WITH SET TRUE" when created
-// (group-roles.ts); a role made before that isn't, so this adds it once. A
-// role can hold several memberships (one per grantor), hence bool_or.
+/**
+ * Runs fn as the user's group role for this table, with app.user_id set to
+ * the user's own id. A user with no scope in any role is refused (403).
+ */
+export async function runAsAppUser<T>(
+  appUserId: string,
+  table: string,
+  fn: (client: PoolClient) => Promise<T>
+): Promise<T> {
+  const resolved = await resolveUserRole(appUserId, table)
+  if (!resolved) {
+    console.log(`[as-group-role] user ${appUserId} on "${table}": no group role - refused`)
+    throw new RbacRuntimeError(
+      `User "${appUserId}" has no role - the owner can give them a scope in a role on Team → Scopes.`,
+      403
+    )
+  }
+  console.log(`[as-group-role] user ${appUserId} on "${table}": role "${resolved.roleName}"`)
+  return runAsGroupRole(resolved.roleName, appUserId, fn)
+}
+
+export async function runAsGroupRole<T>(
+  role: string,
+  userId: string | null,
+  fn: (client: PoolClient) => Promise<T>
+): Promise<T> {
+  // Never a Postgres/Neon/superuser role - only a custom, no-login group.
+  if (!(await isGroupRole(role))) {
+    throw new RbacRuntimeError(`"${role}" is not a group role.`, 403)
+  }
+  const client = await getPool().connect()
+  // Server-console trace, so the statements that ran can be read (and
+  // pasted into a SQL editor); fn's own SQL is logged by whatever runs it.
+  const log = (line: string) => console.log(`[as-group-role] ${line}`)
+  try {
+    await ensureCanSwitchTo(client, role)
+    log("BEGIN;")
+    await client.query("BEGIN")
+    const setRole = `SET LOCAL ROLE ${escapeIdentifier(role)};`
+    log(setRole)
+    await client.query(setRole)
+    if (userId !== null) {
+      // true = for this transaction only.
+      log(`SELECT set_config('${APP_USER_SETTING}', '${userId.replace(/'/g, "''")}', true);`)
+      await client.query("SELECT set_config($1, $2, true)", [APP_USER_SETTING, userId])
+    }
+    const result = await fn(client)
+    log("COMMIT;")
+    await client.query("COMMIT")
+    return result
+  } catch (error) {
+    log(`ROLLBACK; -- ${error instanceof Error ? error.message : String(error)}`)
+    await client.query("ROLLBACK").catch(() => {})
+    throw error
+  } finally {
+    client.release()
+  }
+}
+
+// Same rule as orchestration's groups list: a custom NOLOGIN role that's not
+// a superuser, not Postgres's own (pg_*) and not Neon's.
+async function isGroupRole(role: string): Promise<boolean> {
+  const result = await getPool().query(
+    `SELECT 1 FROM pg_roles
+      WHERE rolname = $1 AND NOT rolcanlogin AND NOT rolsuper AND oid >= 16384
+        AND rolname NOT LIKE 'pg\\_%' AND rolname NOT LIKE 'neon%'`,
+    [role]
+  )
+  return (result.rowCount ?? 0) > 0
+}
+
+// The app's DB user needs "SET TRUE" membership to SET ROLE into a group
+// (Postgres 16+). Orchestration grants it when it creates a group; a group
+// made by hand may not have it, so this adds it once. INHERIT FALSE: the app
+// user doesn't gain the group's permissions itself.
 async function ensureCanSwitchTo(client: PoolClient, role: string): Promise<void> {
   const result = await client.query<{ can: boolean | null }>(
     `SELECT bool_or(m.set_option) AS can

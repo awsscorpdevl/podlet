@@ -8,7 +8,7 @@ export interface SessionData {
   // The real account's own User.userAccountType ("owner" vs anything
   // else) - captured once at signin so the permission guard can tell
   // an owner apart from a normal user without an extra DB query on
-  // every request. See permission-guard.ts's own owner-bypass logic.
+  // every request. See lib/query/request.ts's own owner-bypass logic.
   userAccountType: string | null
 }
 

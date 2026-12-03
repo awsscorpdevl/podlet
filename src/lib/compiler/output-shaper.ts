@@ -2,7 +2,7 @@
 // entry, in order) into the response shape its own "outputType" declares -
 // so a frontend gets e.g. { rows, total } instead of re-deriving that from
 // [[...rows], [{ count: "42" }]] itself. Pure, no DB/IO, same as
-// permission-guard.ts; it only ever reshapes what the SQL already returned
+// lib/query/request.ts; it only ever reshapes what the SQL already returned
 // (never adds data), so it can't widen what a user is allowed to see.
 
 export type OutputFieldType = "ROW_LIST" | "ROW" | "VALUE" | "VALUE_LIST"

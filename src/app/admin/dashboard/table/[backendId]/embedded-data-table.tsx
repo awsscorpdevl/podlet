@@ -6,6 +6,7 @@ import { Search as SearchIcon, X } from "lucide-react"
 import { buildFieldDataTypes, fetchChunkMetadata, qualifyField } from "./chunk-metadata"
 import { formatCellValue } from "@/lib/format-cell-value"
 import { buildClientConditions } from "./client-conditions"
+import { callQuery } from "@/lib/query/client"
 import { EmbeddedColumnHeader } from "./embedded-column-header"
 import { CreateRecordDialog } from "./create-record-dialog"
 import { UpdateRecordDialog } from "./update-record-dialog"
@@ -32,36 +33,16 @@ interface RowsQueryOptions {
   columns: string[]
 }
 
-// Direct values, not DSL strings - "sort"/"filters" are already
-// structured local state, so this just stops serializing them into
-// "SORT(...)"/"FILTER(...)" text before sending.
-//
-// "page" is the request body's own literal OFFSET now, not a 1-based
-// page number the backend multiplies by limit itself (permission-
-// guard.ts's "page" is just a plain "INTEGER"+"client" passthrough - no
-// special page-to-offset math happens there anymore) - "opts.page" here
-// is still this component's own 1-based page state, so it's converted
-// right before sending.
+// "<table>.get" - "opts.page" is this component's 1-based page, sent as a
+// row offset.
 async function fetchRows(backendId: string, opts: RowsQueryOptions): Promise<RowsPage> {
-  const clientConditions = buildClientConditions(opts.filters, opts.search, opts.columns)
-  const res = await fetch(`/api/dynamic-api/${encodeURIComponent(backendId)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      requestName: "get",
-      userId: "demo-user",
-      ...(clientConditions ? { clientConditions } : {}),
-      ...(opts.sort ? { sortBy: [{ field: opts.sort.field, direction: opts.sort.direction }] } : {}),
-      limit: opts.limit,
-      page: (opts.page - 1) * opts.limit,
-    }),
+  const filter = buildClientConditions(opts.filters, opts.search, opts.columns)
+  return callQuery<RowsPage>(`${backendId}.get`, {
+    ...(filter ? { filter } : {}),
+    ...(opts.sort ? { sort: [{ field: opts.sort.field, direction: opts.sort.direction }] } : {}),
+    limit: opts.limit,
+    offset: (opts.page - 1) * opts.limit,
   })
-  const body = await res.json()
-  if (!res.ok) {
-    throw new Error(body?.error ?? "Request failed")
-  }
-  // Shaped by the route (the query's own outputType) - see output-shaper.ts.
-  return body as RowsPage
 }
 
 // Grouped together since they only ever make sense as a set: "mode"

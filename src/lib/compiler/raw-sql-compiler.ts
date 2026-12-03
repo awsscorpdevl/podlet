@@ -1,4 +1,4 @@
-import type { FieldDefinition, FieldType } from "./permission-guard"
+import type { FieldDefinition, FieldType } from "./sql-fields"
 
 // A temporary, parallel compiler alongside compiler.ts's own DSL one -
 // see route.ts's own "rawPipeline" switch. Takes a hand-written SQL
@@ -38,7 +38,7 @@ function quoteOutputLabel(alias: string, column: string): string {
 }
 
 // "U.id,U.email" -> `"U"."id" AS "U.id", "U"."email" AS "U.email"` - the
-// one FIELD_LIST shape permission-guard.ts ever actually produces (see
+// one FIELD_LIST shape lib/query/request.ts ever actually produces (see
 // readableFields's own ".map"), safe to convert mechanically since every
 // field in it already passed the guard's own canRead check.
 function renderFieldList(value: string): string {
@@ -54,7 +54,7 @@ function renderFieldList(value: string): string {
     .join(", ")
 }
 
-// "U.email" -> `"U"."email"` - the one FIELD shape permission-guard.ts
+// "U.email" -> `"U"."email"` - the one FIELD shape lib/query/request.ts
 // ever produces (see its own "FIELD" case), already validated against
 // readableFields there. No output label needed (unlike FIELD_LIST) -
 // distinct-values's own frontend consumer just reads whichever single
@@ -68,7 +68,7 @@ function renderField(value: string): string {
 }
 
 // "U.id:asc,U.name:desc" -> `"U"."id" ASC, "U"."name" DESC` - the one
-// SORTING_LIST/SORTING shape permission-guard.ts ever actually produces
+// SORTING_LIST/SORTING shape lib/query/request.ts ever actually produces
 // (see its own "SORTING_LIST" case), safe to convert mechanically since
 // every field name in it already passed the guard's own readableFields
 // check and every direction is a literal "asc"/"desc".
@@ -205,7 +205,7 @@ function renderConditionClause(clause: string, params: unknown[]): string {
   return operator === "LIKE" ? `${columnRef}::text ${operator} $${params.length}` : `${columnRef} ${operator} $${params.length}`
 }
 
-// The one CONDITION shape permission-guard.ts's own "CONDITION"+"client"
+// The one CONDITION shape lib/query/request.ts's own "CONDITION"+"client"
 // case can ever actually produce (see its own comment - "system"-sourced
 // never gets this far, always undefined) - a flat AND of (optionally
 // parenthesized) OR-groups of renderConditionClause's own leaves, exactly
@@ -271,7 +271,7 @@ export function compileRawSql(
   }
 
   // Resolves to "resolveVariable" (compiler.ts)/"systemContextKeyFor"
-  // (permission-guard.ts)'s own rule - a leading "_" is an "optional"
+  // (lib/query/request.ts)'s own rule - a leading "_" is an "optional"
   // marker on the pipeline-local name, stripped before the systemContext
   // lookup, not part of the actual key.
   function systemContextValue(name: string): unknown {
@@ -339,7 +339,7 @@ export function compileRawSql(
       continue
     }
 
-    // A "ROW_LIST"'s already-cleaned rows (see permission-guard.ts's own
+    // A "ROW_LIST"'s already-cleaned rows (see lib/query/request.ts's own
     // "ROW_LIST" case) - bound as ONE jsonb parameter, for the query to
     // unpack itself (e.g. jsonb_to_recordset({{rows}})). Left as a plain
     // JS array, pg would send it as a Postgres array literal instead.

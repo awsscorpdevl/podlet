@@ -2,6 +2,7 @@
 
 import { useState } from "react"
 import type { ChunkMetadata } from "./chunk-metadata"
+import { callQuery } from "@/lib/query/client"
 
 // MainTable's own delete logic (EmbeddedDataTable doesn't have bulk
 // delete) - kept as its own hook rather than inline so the "which rows
@@ -53,15 +54,7 @@ export function useDeleteSelection(backendId: string, metadata: ChunkMetadata | 
     setDeleting(true)
     setDeleteError(null)
     try {
-      const res = await fetch(`/api/dynamic-api/${encodeURIComponent(backendId)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ requestName: "delete", userId: "demo-user", id: deleteIds }),
-      })
-      const body = await res.json()
-      if (!res.ok) {
-        throw new Error(body?.error ?? "Request failed")
-      }
+      await callQuery(`${backendId}.delete`, { id: deleteIds })
       setCheckedValues(new Set())
       onDeleted()
       return true

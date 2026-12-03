@@ -5,11 +5,13 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { CreateRecordDialog } from "../../../table/[backendId]/create-record-dialog"
+import { callQuery } from "@/lib/query/client"
 
-// Posts { requestName, page, limit } to the dynamic API and shows the
-// { rows, total } it returns as a table - columns are whatever keys the
-// rows have, so it works for joined queries too. A refusal (no group role,
-// no permission on a joined table) is shown as the API's own message.
+// Runs the backend query "<backendId>.<requestName>" with { offset, limit }
+// and shows the { rows, total } it returns as a table - columns are
+// whatever keys the rows have, so it works for joined queries too. A
+// refusal (no group role, no permission on a joined table) is shown as the
+// API's own message.
 
 const PAGE_SIZE_OPTIONS = [10, 25, 50]
 
@@ -19,16 +21,10 @@ interface Result {
 }
 
 async function runQuery(backendId: string, requestName: string, page: number, limit: number): Promise<Result> {
-  const res = await fetch(`/api/dynamic-api/${encodeURIComponent(backendId)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    // "page" is the row offset (the chunk's "_offset" variable).
-    body: JSON.stringify({ requestName, page: (page - 1) * limit, limit }),
+  const body = await callQuery<{ rows?: unknown; total?: unknown }>(`${backendId}.${requestName}`, {
+    offset: (page - 1) * limit,
+    limit,
   })
-  const body = await res.json()
-  if (!res.ok) {
-    throw new Error(body?.error ?? `Request failed (${res.status})`)
-  }
   if (!Array.isArray(body?.rows)) {
     throw new Error(`"${requestName}" didn't return { rows, total } - this page only shows get-style requests.`)
   }

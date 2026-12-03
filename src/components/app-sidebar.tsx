@@ -47,7 +47,7 @@ const TEAM_TABLES = [
 // "Team" (who-can-access-what) is only offered to the account owner -
 // a member just doesn't see the group. Hiding it here is navigation only,
 // not access control: each table route still enforces the caller's own
-// permissions server-side (see dynamic-api's permission guard).
+// permissions server-side (each query runs inside the caller's group role).
 export function AppSidebar({
   email,
   isOwner,

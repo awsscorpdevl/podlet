@@ -15,6 +15,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import { fetchChunkMetadata } from "./chunk-metadata"
+import { callQuery } from "@/lib/query/client"
 import { ForeignKeyPickerDialog } from "./foreign-key-picker-dialog"
 
 // "Create" button -> a dialog with one field per column in this
@@ -67,19 +68,7 @@ export function CreateRecordDialog({ backendId, onCreated }: { backendId: string
           values[column.column] ?? (column.dataType === "boolean" ? "false" : ""),
         ])
       )
-      const res = await fetch(`/api/dynamic-api/${encodeURIComponent(backendId)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          requestName: "create",
-          userId: "demo-user",
-          ...fields,
-        }),
-      })
-      const body = await res.json()
-      if (!res.ok) {
-        throw new Error(body?.error ?? "Request failed")
-      }
+      await callQuery(`${backendId}.create`, fields)
       setOpen(false)
       router.refresh()
       onCreated?.()

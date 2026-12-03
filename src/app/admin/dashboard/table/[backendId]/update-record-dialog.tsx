@@ -15,6 +15,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import { fetchChunkMetadata, type ChunkColumnMetadata } from "./chunk-metadata"
+import { callQuery } from "@/lib/query/client"
 import { ForeignKeyPickerDialog } from "./foreign-key-picker-dialog"
 
 // "Edit" button on a row -> a dialog with one field per column this
@@ -133,7 +134,7 @@ export function UpdateRecordDialog({
     try {
       // Only the fields that are actually editable AND actually changed
       // from the row's own current value - "update" is partial by
-      // design (see permission-guard.ts), and this avoids sending a
+      // design (see lib/query/request.ts), and this avoids sending a
       // no-op write for every field a user merely looked at. Each one
       // is its own top-level body property now, not a DSL string -
       // matches applyInputTypeGuard's "TEXT"+"client" dispatch, which
@@ -149,20 +150,7 @@ export function UpdateRecordDialog({
 
       const fields = Object.fromEntries(changedColumns.map((column) => [column.column, values[column.column] ?? ""]))
 
-      const res = await fetch(`/api/dynamic-api/${encodeURIComponent(backendId)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          requestName: "update",
-          userId: "demo-user",
-          id: rowId,
-          ...fields,
-        }),
-      })
-      const body = await res.json()
-      if (!res.ok) {
-        throw new Error(body?.error ?? "Request failed")
-      }
+      await callQuery(`${backendId}.update`, { ...fields, id: rowId })
       setOpen(false)
       router.refresh()
       onUpdated?.()

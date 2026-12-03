@@ -5,6 +5,7 @@ import { useInfiniteQuery } from "@tanstack/react-query"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { ChevronDown, ChevronUp, Filter, Search } from "lucide-react"
 import { useEffect } from "react"
+import { callQuery } from "@/lib/query/client"
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -32,7 +33,7 @@ interface UniqueValuesPage {
 }
 
 // A literal value embedded directly in condition text (see
-// permission-guard.ts's own escapeDslString / embedded-data-table.tsx's
+// lib/query/request.ts's own escapeDslString / embedded-data-table.tsx's
 // own escapeConditionLiteral) - backslashes first, same order, so
 // escaping the quote character doesn't get re-escaped by the backslash
 // step after it.
@@ -40,42 +41,16 @@ function escapeConditionLiteral(value: string): string {
   return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')
 }
 
-// Direct values, not DSL strings - "field"/"limit" already were plain
-// values, "search" is now a raw "clientConditions" condition string
-// (see permission-guard.ts's own "CONDITION"+"client" handling) instead
-// of a "SEARCH(...)" string. Scoped to just this one field, not every
-// readable column the way the main table's own search is - distinct-
-// values is already entirely about this one field, so there's no other
-// column a "narrow down these values" search could mean.
-//
-// "page" is the request body's own literal OFFSET now, not a 1-based
-// page number the backend multiplies by limit itself (permission-
-// guard.ts's own "page" is just a plain "INTEGER"+"client" passthrough -
-// no special page-to-offset math happens there anymore) - "pageParam"
-// here is still 1-based (useInfiniteQuery's own convention), so it's
-// converted right before sending. Sending "pageParam" directly would
-// advance by 1 row per page instead of PAGE_SIZE, which is exactly what
-// was producing duplicate values (and duplicate React keys) across
-// "pages" that mostly overlapped.
+// "<table>.distinct-values" for one column. The search narrows just this
+// column's values. "pageParam" is 1-based (useInfiniteQuery), sent as a
+// row offset - sending it as-is would move 1 row per page and repeat values.
 export async function fetchUniqueValues(backendId: string, field: string, search: string, pageParam: number): Promise<UniqueValuesPage> {
-  const res = await fetch(`/api/dynamic-api/${encodeURIComponent(backendId)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      requestName: "distinct-values",
-      userId: "demo-user",
-      field,
-      ...(search ? { clientConditions: `${field} LIKE "%${escapeConditionLiteral(search)}%"` } : {}),
-      limit: PAGE_SIZE,
-      page: (pageParam - 1) * PAGE_SIZE,
-    }),
+  const { values, total } = await callQuery<{ values: (string | null)[]; total: number }>(`${backendId}.distinct-values`, {
+    field,
+    ...(search ? { filter: `${field} LIKE "%${escapeConditionLiteral(search)}%"` } : {}),
+    limit: PAGE_SIZE,
+    offset: (pageParam - 1) * PAGE_SIZE,
   })
-  const body = await res.json()
-  if (!res.ok) {
-    throw new Error(body?.error ?? "Request failed")
-  }
-  // Shaped by the route (the query's own outputType) - see output-shaper.ts.
-  const { values, total } = body as { values: (string | null)[]; total: number }
   return { values: values.map((value) => value ?? ""), total }
 }
 

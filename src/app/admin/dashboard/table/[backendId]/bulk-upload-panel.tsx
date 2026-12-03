@@ -4,6 +4,7 @@ import { useRef, useState } from "react"
 import { Download, Upload } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import type { ChunkBulkCreate } from "./chunk-metadata"
+import { queryUrl } from "@/lib/query/client"
 import { downloadBulkTemplate, parseBulkSheet, type ColumnDataTypes, type ParsedBulkSheet } from "./bulk-excel"
 
 const PREVIEW_ROWS = 5
@@ -84,10 +85,10 @@ export function BulkUploadPanel({
     setError(null)
     setRowErrors([])
     try {
-      const res = await fetch(`/api/dynamic-api/${encodeURIComponent(backendId)}`, {
+      const res = await fetch(queryUrl(`${backendId}.${requestName}`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ requestName, [description.field]: parsed.rows }),
+        body: JSON.stringify({ [description.field]: parsed.rows }),
       })
       const body = await res.json()
       if (!res.ok) {

@@ -23,9 +23,9 @@ export interface ChunkColumnMetadata {
 
 // What the "demo-user" (see every other requestName in this app) can
 // create/delete on this chunk as a whole, and read/update per field -
-// mirrors permission-guard.ts's own PermissionSummary shape, kept as a
+// mirrors lib/query/request.ts's own PermissionSummary shape, kept as a
 // separate copy here rather than importing it since that file is
-// server-only (@/lib/compiler/permission-guard).
+// server-only (@/lib/query/request).
 export interface ChunkFieldPermission {
   field: string
   canRead: boolean
@@ -117,8 +117,13 @@ export function qualifyField(alias: string | undefined, column: string): string 
   return !alias || column.includes(".") ? column : `${alias}.${column}`
 }
 
+// From /api/tables/<name>: the table's columns from the database, the
+// caller's permissions from their group role, and its queries.
 export async function fetchChunkMetadata(backendId: string): Promise<ChunkMetadata | null> {
-  const res = await fetch(`/api/dynamic-api/${encodeURIComponent(backendId)}?userId=demo-user`)
+  const res = await fetch(`/api/tables/${encodeURIComponent(backendId)}`)
+  if (res.status === 404) {
+    return null
+  }
   const body = await res.json()
   if (!res.ok) {
     throw new Error(body?.error ?? "Request failed")

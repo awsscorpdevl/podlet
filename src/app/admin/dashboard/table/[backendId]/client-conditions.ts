@@ -1,6 +1,6 @@
 // Shared between EmbeddedDataTable (client-side) and page.tsx (server-
 // side) - both need to turn a filter-by-value map + a search term into
-// the one raw "clientConditions" string permission-guard.ts's
+// the one raw "clientConditions" string lib/query/request.ts's
 // "CONDITION"+"client" handling accepts (passed straight through
 // unchecked - a deliberate, known gap, see its own comment).
 

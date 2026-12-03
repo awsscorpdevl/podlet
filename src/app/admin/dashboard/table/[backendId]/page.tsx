@@ -6,6 +6,7 @@ import { QueryProvider } from "./query-provider"
 import { MainTable } from "./main-table"
 import { buildClientConditions } from "./client-conditions"
 import type { ChunkMetadata } from "./chunk-metadata"
+import { queryUrl } from "@/lib/query/client"
 
 // Rows/columns are still fetched server-side straight from
 // sort/limit/page/filter in the URL (pagination below stays plain
@@ -31,7 +32,7 @@ function parseNumberParam(raw: string | undefined, keyword: string): number | un
 // "SEARCH(...)" text (UniqueFieldDropdown's own convention, untouched -
 // buildHref below still writes it that way, and it's a fine, compact
 // way to keep this state in a shareable URL). The backend no longer
-// understands any of that though (see permission-guard.ts), so these
+// understands any of that though (see lib/query/request.ts), so these
 // are parsed here, once, right before building the request - the same
 // "direct values, not DSL text" shape EmbeddedDataTable's own local
 // state never needed a parsing step for to begin with.
@@ -155,7 +156,7 @@ export async function ChunkTable({
   // but a server-side fetch() is a brand-new outgoing request - it does
   // NOT inherit the browser's own incoming cookies the way a client
   // component's fetch would, so the session cookie has to be forwarded
-  // by hand or /api/dynamic-api's own requireUserId() sees no session
+  // by hand or /api/tables and /api/q see no session
   // at all (401, even though this very page already confirmed one
   // above).
   const forwardedCookie = headersList.get("cookie") ?? ""
@@ -167,7 +168,7 @@ export async function ChunkTable({
   // field" against (see client-conditions.ts's own comment) - this
   // fetch is what supplies that, the chunk's own declared columns under
   // its alias, same "alias.column" shape the row data itself uses.
-  const metaRes = await fetch(`${origin}/api/dynamic-api/${encodeURIComponent(backendId)}`, {
+  const metaRes = await fetch(`${origin}/api/tables/${encodeURIComponent(backendId)}`, {
     cache: "no-store",
     headers: { Cookie: forwardedCookie },
   })
@@ -180,28 +181,17 @@ export async function ChunkTable({
   const knownColumns = metadata ? metadata.columns.map((column) => `${metadata.alias}.${column.column}`) : []
   const clientConditions = buildClientConditions(filters, searchTerm, knownColumns)
 
-  // The dynamic-api route is POST-only now - a "requestName" in the
-  // body picks which of the resource's named queries to run, and for
-  // "get" every guard-relevant value (userId/sortBy/limit/page/
-  // clientConditions) travels in that same body instead of the URL
-  // query string - see permission-guard.ts's applyInputTypeGuard.
-  //
-  // "page" is the request body's own literal OFFSET now, not a 1-based
-  // page number the backend multiplies by limit itself (applyInputType
-  // Guard's own "page" is just a plain "INTEGER"+"client" passthrough -
-  // no special page-to-offset math happens there anymore) -
-  // "currentPage" is still the URL's own 1-based page number, so it's
-  // converted right before sending.
-  const res = await fetch(`${origin}/api/dynamic-api/${encodeURIComponent(backendId)}`, {
+  // One backend query, e.g. "students.get" - its body: sort, filter,
+  // limit and offset (the URL's 1-based page turned into a row offset).
+  const res = await fetch(queryUrl(`${backendId}.${requestName}`, origin), {
     method: "POST",
     headers: { "Content-Type": "application/json", Cookie: forwardedCookie },
     cache: "no-store",
     body: JSON.stringify({
-      requestName,
-      ...(sortBy.length > 0 ? { sortBy } : {}),
-      ...(clientConditions ? { clientConditions } : {}),
+      ...(sortBy.length > 0 ? { sort: sortBy } : {}),
+      ...(clientConditions ? { filter: clientConditions } : {}),
       limit: currentLimit,
-      page: (currentPage - 1) * currentLimit,
+      offset: (currentPage - 1) * currentLimit,
     }),
   })
   const body = await res.json()

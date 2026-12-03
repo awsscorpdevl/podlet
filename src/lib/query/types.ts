@@ -28,6 +28,12 @@ export interface QueryField {
   /** FIELD_LIST / FIELD / SORTING_LIST: the table, and its alias in the SQL. */
   table?: string
   alias?: string
+  /**
+   * Instead of a table, for a joined result ("(SELECT ... JOIN ...) AS D"):
+   * its columns. Used as given - the query runs inside the caller's role, so
+   * the database itself refuses any column they may not read.
+   */
+  columns?: string[]
   /** ROW_LIST: one row's fields (TEXT or NOW), and the row cap. */
   itemFields?: Record<string, QueryField>
   maxItems?: number

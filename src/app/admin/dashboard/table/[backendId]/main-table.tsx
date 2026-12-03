@@ -42,17 +42,19 @@ export function MainTable({
   columns,
   rows,
   ownColumns,
+  distinctQueryId,
   relatedUpdate,
 }: {
   backendId: string
   alias: string | undefined
   columns: string[]
   rows: Record<string, unknown>[]
-  // The chunk's own columns. A column not in it came from a joined table
-  // (e.g. "studentName" on student-class's "get-with-details") - shown,
-  // but with a plain header, since sort/filter only work on own columns.
-  // Absent: every column is treated as the chunk's own.
+  // The columns the list query can sort/filter by (under "alias"). Any
+  // other column is shown with a plain header. Absent: all of them.
   ownColumns?: string[]
+  // The query the column dropdowns list values with - "<table>.distinct-
+  // values" by default, or a joined query's own (it covers joined columns).
+  distinctQueryId?: string
   // An extra Edit button per row that updates a RELATED chunk's record
   // through that chunk's own "update" - e.g. on student-class details,
   // "Edit student" runs students' update for the row's "studentId". The
@@ -119,7 +121,11 @@ export function MainTable({
               {columns.map((column) => (
                 <th key={column} className="whitespace-nowrap px-4 py-3 font-medium">
                   {!ownColumns || ownColumns.includes(column) ? (
-                    <UniqueFieldDropdown backendId={backendId} field={qualifyField(alias, column)} label={column} />
+                    <UniqueFieldDropdown
+                      queryId={distinctQueryId ?? `${backendId}.distinct-values`}
+                      field={qualifyField(alias, column)}
+                      label={column}
+                    />
                   ) : (
                     <span title="From a joined table">{column}</span>
                   )}

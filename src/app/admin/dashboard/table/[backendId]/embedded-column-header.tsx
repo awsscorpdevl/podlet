@@ -49,7 +49,7 @@ export function EmbeddedColumnHeader({
 
   const { data, error, isPending, isFetchingNextPage, hasNextPage, fetchNextPage } = useInfiniteQuery({
     queryKey: ["distinct-values", backendId, field, search],
-    queryFn: ({ pageParam }) => fetchUniqueValues(backendId, field, search, pageParam),
+    queryFn: ({ pageParam }) => fetchUniqueValues(`${backendId}.distinct-values`, field, search, pageParam),
     initialPageParam: 1,
     getNextPageParam: (lastPage, allPages) => {
       const loadedSoFar = allPages.reduce((sum, page) => sum + page.values.length, 0)

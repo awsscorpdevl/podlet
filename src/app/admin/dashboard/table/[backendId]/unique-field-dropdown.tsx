@@ -41,11 +41,12 @@ function escapeConditionLiteral(value: string): string {
   return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')
 }
 
-// "<table>.distinct-values" for one column. The search narrows just this
-// column's values. "pageParam" is 1-based (useInfiniteQuery), sent as a
-// row offset - sending it as-is would move 1 row per page and repeat values.
-export async function fetchUniqueValues(backendId: string, field: string, search: string, pageParam: number): Promise<UniqueValuesPage> {
-  const { values, total } = await callQuery<{ values: (string | null)[]; total: number }>(`${backendId}.distinct-values`, {
+// A distinct-values query ("students.distinct-values", or a joined query's
+// own) for one column. The search narrows just this column's values.
+// "pageParam" is 1-based (useInfiniteQuery), sent as a row offset - sending
+// it as-is would move 1 row per page and repeat values.
+export async function fetchUniqueValues(queryId: string, field: string, search: string, pageParam: number): Promise<UniqueValuesPage> {
+  const { values, total } = await callQuery<{ values: (string | null)[]; total: number }>(queryId, {
     field,
     ...(search ? { filter: `${field} LIKE "%${escapeConditionLiteral(search)}%"` } : {}),
     limit: PAGE_SIZE,
@@ -123,7 +124,7 @@ function parseActiveSort(raw: string | null, field: string): "asc" | "desc" | nu
 // "field" is the "alias.column" reference every request/URL param uses;
 // "label" is what the header shows (the bare column name) - defaults to
 // "field" when not given.
-export function UniqueFieldDropdown({ backendId, field, label }: { backendId: string; field: string; label?: string }) {
+export function UniqueFieldDropdown({ queryId, field, label }: { queryId: string; field: string; label?: string }) {
   const [open, setOpen] = useState(false)
   const [pendingValues, setPendingValues] = useState<string[]>([])
   // Local-only, like pendingValues - never navigates, just narrows
@@ -140,8 +141,8 @@ export function UniqueFieldDropdown({ backendId, field, label }: { backendId: st
   const searchParams = useSearchParams()
 
   const { data, error, isPending, isFetchingNextPage, hasNextPage, fetchNextPage } = useInfiniteQuery({
-    queryKey: ["distinct-values", backendId, field, search],
-    queryFn: ({ pageParam }) => fetchUniqueValues(backendId, field, search, pageParam),
+    queryKey: ["distinct-values", queryId, field, search],
+    queryFn: ({ pageParam }) => fetchUniqueValues(queryId, field, search, pageParam),
     initialPageParam: 1,
     getNextPageParam: (lastPage, allPages) => {
       const loadedSoFar = allPages.reduce((sum, page) => sum + page.values.length, 0)

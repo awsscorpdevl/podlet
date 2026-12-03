@@ -7,6 +7,7 @@ import { MainTable } from "./main-table"
 import { buildClientConditions } from "./client-conditions"
 import type { ChunkMetadata } from "./chunk-metadata"
 import { queryUrl } from "@/lib/query/client"
+import { fetchQuery } from "@/lib/query/definitions"
 
 // Rows/columns are still fetched server-side straight from
 // sort/limit/page/filter in the URL (pagination below stays plain
@@ -175,15 +176,31 @@ export async function ChunkTable({
   const metaBody = await metaRes.json()
   const metadata: ChunkMetadata | null = metaRes.ok ? (metaBody.metadata ?? null) : null
 
+  // Which columns the list can sort/filter/search, and under which alias:
+  // the list query's own sort field says - a joined query (e.g. student-
+  // class's "get-with-details", "(SELECT ... JOIN ...) AS D") lists all of
+  // its columns there, joined ones included; a plain table's query names
+  // its table, so it's that table's columns. Its column dropdowns use the
+  // query's own "<id>.distinct-values" when there is one.
+  const listQueryId = `${backendId}.${requestName}`
+  const [listQuery, ownDistinct] = await Promise.all([
+    fetchQuery(listQueryId),
+    requestName === "get" ? Promise.resolve(null) : fetchQuery(`${listQueryId}.distinct-values`),
+  ])
+  const sortField = Object.values(listQuery?.request ?? {}).find((field) => field.type === "SORTING_LIST")
+  const listAlias = sortField?.alias ?? metadata?.alias
+  const filterColumns = sortField?.columns ?? metadata?.columns.map((column) => column.column)
+  const distinctQueryId = ownDistinct ? ownDistinct.id : `${backendId}.distinct-values`
+
   const sortBy = sort ? parseSortDsl(sort) : []
   const filters = filter ? parseFilterDsl(filter) : {}
   const searchTerm = search ? parseSearchDsl(search) : ""
-  const knownColumns = metadata ? metadata.columns.map((column) => `${metadata.alias}.${column.column}`) : []
+  const knownColumns = listAlias && filterColumns ? filterColumns.map((column) => `${listAlias}.${column}`) : []
   const clientConditions = buildClientConditions(filters, searchTerm, knownColumns)
 
   // One backend query, e.g. "students.get" - its body: sort, filter,
   // limit and offset (the URL's 1-based page turned into a row offset).
-  const res = await fetch(queryUrl(`${backendId}.${requestName}`, origin), {
+  const res = await fetch(queryUrl(listQueryId, origin), {
     method: "POST",
     headers: { "Content-Type": "application/json", Cookie: forwardedCookie },
     cache: "no-store",
@@ -249,10 +266,11 @@ export async function ChunkTable({
         <QueryProvider>
           <MainTable
             backendId={backendId}
-            alias={metadata?.alias}
+            alias={listAlias}
             columns={columns}
             rows={rows}
-            ownColumns={metadata ? metadata.columns.map((column) => column.column) : undefined}
+            ownColumns={filterColumns}
+            distinctQueryId={distinctQueryId}
             relatedUpdate={relatedUpdate}
           />
         </QueryProvider>

@@ -54,8 +54,7 @@ async function resolveField(
   // Filled by podlet, never taken from the request.
   if (field.type === "NOW") return new Date().toISOString()
   if (field.type === "FIELD_LIST") {
-    const { table, alias } = tableOf(key, field)
-    const readable = await columnsOf(table)
+    const { table, alias, readable } = await columnsFor(key, field, columnsOf)
     if (readable.length === 0) {
       throw new QueryRequestError(`You may not read any column of ${table}.`, 403)
     }
@@ -107,17 +106,16 @@ async function resolveField(
       return raw.trim() === "" ? undefined : raw
 
     case "FIELD": {
-      const { table, alias } = tableOf(key, field)
+      const { table, alias, readable } = await columnsFor(key, field, columnsOf)
       const column = bareColumn(raw, alias)
-      if (!column || !(await columnsOf(table)).includes(column)) {
+      if (!column || !readable.includes(column)) {
         throw new QueryRequestError(`"${key}": ${String(raw)} isn't a column of ${table} you may read.`, 403)
       }
       return `${alias}.${column}`
     }
 
     case "SORTING_LIST": {
-      const { table, alias } = tableOf(key, field)
-      const readable = await columnsOf(table)
+      const { alias, readable } = await columnsFor(key, field, columnsOf)
       const entries = (Array.isArray(raw) ? raw : String(raw).split(","))
         .map((entry) => parseSort(entry, alias))
         .filter((entry): entry is { column: string; direction: string } => entry !== null)
@@ -140,8 +138,7 @@ async function resolveField(
 // default on a column the caller can't read is dropped, not used).
 async function defaultFor(key: string, field: QueryField, columnsOf: ColumnLookup) {
   if (field.type === "SORTING_LIST") {
-    const { table, alias } = tableOf(key, field)
-    const readable = await columnsOf(table)
+    const { alias, readable } = await columnsFor(key, field, columnsOf)
     const entries = String(field.default)
       .split(",")
       .map((entry) => parseSort(entry, alias))
@@ -151,11 +148,15 @@ async function defaultFor(key: string, field: QueryField, columnsOf: ColumnLooku
   return field.default
 }
 
-function tableOf(key: string, field: QueryField) {
-  if (!field.table || !field.alias) {
-    throw new Error(`query field "${key}" (${field.type}) has no table/alias`)
+// The columns a column field may name, under its alias: a real table's
+// columns the caller may read, or - for a joined result - its listed
+// "columns" (the database still checks those, the query runs in the role).
+async function columnsFor(key: string, field: QueryField, columnsOf: ColumnLookup) {
+  if (!field.alias || (!field.table && !field.columns?.length)) {
+    throw new Error(`query field "${key}" (${field.type}) has no table/columns or alias`)
   }
-  return { table: field.table, alias: field.alias }
+  const readable = field.columns?.length ? field.columns : await columnsOf(field.table!)
+  return { table: field.table ?? "this result", alias: field.alias, readable }
 }
 
 // "S.studentName" or "studentName" -> "studentName" (the alias, if given,

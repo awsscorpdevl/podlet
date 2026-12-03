@@ -5,7 +5,7 @@ import { SESSION_COOKIE_NAME, SessionStoreUnavailableError, getSession } from "@
 import { QueryProvider } from "./query-provider"
 import { MainTable } from "./main-table"
 import { buildClientConditions } from "./client-conditions"
-import type { ChunkMetadata } from "./chunk-metadata"
+import { orderColumns, type ChunkMetadata } from "./chunk-metadata"
 import { queryUrl } from "@/lib/query/client"
 import { fetchQuery } from "@/lib/query/definitions"
 
@@ -121,6 +121,7 @@ export async function ChunkTable({
   requestName,
   title,
   hiddenColumns = [],
+  columnOrder,
   relatedUpdate,
   searchParams,
 }: {
@@ -128,6 +129,9 @@ export async function ChunkTable({
   requestName: string
   title?: string
   hiddenColumns?: string[]
+  // Columns to show first, in this order (the rest follow orderColumns'
+  // default: names first, timestamps last). Ids are never shown.
+  columnOrder?: string[]
   // See MainTable's own relatedUpdate.
   relatedUpdate?: { backendId: string; idColumn: string; label: string }
   searchParams: TableSearchParams
@@ -234,8 +238,12 @@ export async function ChunkTable({
   // internally) still comes back in every row - MainTable's own
   // rowIdentityKey lookup reads straight off "rows", unaffected by this -
   // it's just not rendered as its own visible column.
-  const columns = allColumns.filter(
-    (column) => !metadata?.columns.find((c) => c.column === column)?.ignoreInRead && !hiddenColumns.includes(column)
+  const columns = orderColumns(
+    allColumns.filter(
+      (column) => !metadata?.columns.find((c) => c.column === column)?.ignoreInRead && !hiddenColumns.includes(column)
+    ),
+    (column) => column,
+    columnOrder
   )
 
   const totalCount = total

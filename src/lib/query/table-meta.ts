@@ -20,6 +20,10 @@ export interface TableColumn {
   backendChunkReferenceField?: string
   ignoreInCreate?: boolean
   ignoreInUpdate?: boolean
+  // Not shown as a list column - ids (primary and foreign keys) mean
+  // nothing to a reader. The rows still carry them (delete, edit and the
+  // pickers need them).
+  ignoreInRead?: boolean
 }
 
 interface BulkDescription {
@@ -216,6 +220,7 @@ async function readColumns(table: string): Promise<TableColumn[]> {
     column: row.name,
     dataType: row.data_type,
     keyType: row.is_primary ? "primary" : row.ref_table ? "foreign" : "none",
+    ...(row.is_primary || row.ref_table ? { ignoreInRead: true } : {}),
     ...(row.ref_table
       ? { backendChunkReference: toKebabCase(row.ref_table), backendChunkReferenceField: row.ref_column ?? "id" }
       : {}),

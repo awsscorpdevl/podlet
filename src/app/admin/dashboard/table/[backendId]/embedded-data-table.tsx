@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Search as SearchIcon, X } from "lucide-react"
-import { buildFieldDataTypes, fetchChunkMetadata, qualifyField } from "./chunk-metadata"
+import { buildFieldDataTypes, fetchChunkMetadata, orderColumns, qualifyField } from "./chunk-metadata"
 import { formatCellValue } from "@/lib/format-cell-value"
 import { buildClientConditions } from "./client-conditions"
 import { callQuery } from "@/lib/query/client"
@@ -122,7 +122,11 @@ export function EmbeddedDataTable({
   // comes back in every row (that's "columns" above, used for search
   // scope), it's just not rendered as a visible column.
   const renderedColumns = useMemo(
-    () => columns.filter((column) => !metadata?.columns.find((c) => c.column === column)?.ignoreInRead),
+    () =>
+      orderColumns(
+        columns.filter((column) => !metadata?.columns.find((c) => c.column === column)?.ignoreInRead),
+        (column) => column
+      ),
     [columns, metadata]
   )
   const fieldDataTypes = buildFieldDataTypes(metadata)

@@ -14,7 +14,7 @@ import {
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
-import { fetchChunkMetadata, type ChunkColumnMetadata } from "./chunk-metadata"
+import { fetchChunkMetadata, orderColumns, type ChunkColumnMetadata } from "./chunk-metadata"
 import { callQuery } from "@/lib/query/client"
 import { ForeignKeyPickerDialog } from "./foreign-key-picker-dialog"
 
@@ -26,9 +26,8 @@ import { ForeignKeyPickerDialog } from "./foreign-key-picker-dialog"
 // disabled - only a column with canUpdate stays editable. A foreign key
 // column gets the same ForeignKeyPickerDialog "second window" as
 // create, unless it isn't updatable, in which case its own picker
-// button is disabled too. The primary key is always shown, never
-// editable - a chunk's own UPDATE(...) pipeline never has anywhere to
-// put a changed one anyway (see backend-chunk-sync.service.ts).
+// button is disabled too. The row's own id (primary key) isn't shown - it
+// can't be changed, and only says which row the update is for.
 export function UpdateRecordDialog({
   backendId,
   row,
@@ -111,6 +110,12 @@ export function UpdateRecordDialog({
   const visibleColumns = metadata?.columns.filter((column) => canReadField(column.column) && !column.ignoreInUpdate) ?? []
   const primaryKeyColumn = visibleColumns.find((column) => column.keyType === "primary")
   const rowId = primaryKeyColumn ? rowValue(primaryKeyColumn.column) : ""
+  // What the form shows: not the row's own id (it can't change, and means
+  // nothing to a reader), names first.
+  const formColumns = orderColumns(
+    visibleColumns.filter((column) => column.keyType !== "primary"),
+    (column) => column.column
+  )
 
   function handleOpenChange(next: boolean) {
     setOpen(next)
@@ -187,7 +192,7 @@ export function UpdateRecordDialog({
 
           <div className="min-h-56 flex-1 overflow-y-auto">
             <div className="flex flex-col gap-3">
-              {visibleColumns.map((column) => {
+              {formColumns.map((column) => {
                 const editable = canUpdateField(column)
                 return (
                   <div key={column.column} className="flex flex-col gap-1">

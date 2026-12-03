@@ -119,6 +119,24 @@ export function qualifyField(alias: string | undefined, column: string): string 
 
 // From /api/tables/<name>: the table's columns from the database, the
 // caller's permissions from their group role, and its queries.
+// The order columns are shown in (tables and forms): "preferred" first, in
+// its order, then name-like columns (studentName, className, username...),
+// then everything else in table order, with createdAt/updatedAt last.
+export function orderColumns<T>(items: T[], nameOf: (item: T) => string, preferred: string[] = []): T[] {
+  const rank = (name: string) => {
+    const at = preferred.indexOf(name)
+    if (at !== -1) return at
+    if (name === "createdAt" || name === "updatedAt") return preferred.length + 3
+    if (/name$/i.test(name) || /^name/i.test(name)) return preferred.length + 1
+    return preferred.length + 2
+  }
+  // A stable sort keeps table order within each rank.
+  return items
+    .map((item, index) => ({ item, index, rank: rank(nameOf(item)) }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map((entry) => entry.item)
+}
+
 export async function fetchChunkMetadata(backendId: string): Promise<ChunkMetadata | null> {
   const res = await fetch(`/api/tables/${encodeURIComponent(backendId)}`)
   if (res.status === 404) {

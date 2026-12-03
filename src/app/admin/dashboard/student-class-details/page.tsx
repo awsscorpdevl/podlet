@@ -17,6 +17,23 @@ export default async function Page({
       requestName="get-with-details"
       title="Student class details"
       hiddenColumns={["createdAt", "updatedAt"]}
+      // Who, then which class, then the rest. The link's own ids (id,
+      // studentId, academicClassId) are hidden like every id.
+      columnOrder={[
+        "studentName",
+        "fatherName",
+        "motherName",
+        "className",
+        "classCode",
+        "session",
+        "gender",
+        "caste",
+        "dateOfBirth",
+        "scholarNumber",
+        "SSSMID",
+        "adhaarCardId",
+        "mobileNumber",
+      ]}
       // Edits the row's student through the students chunk's own "update".
       relatedUpdate={{ backendId: "students", idColumn: "studentId", label: "Edit student" }}
       searchParams={await searchParams}

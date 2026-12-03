@@ -14,7 +14,7 @@ import {
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
-import { fetchChunkMetadata } from "./chunk-metadata"
+import { fetchChunkMetadata, orderColumns } from "./chunk-metadata"
 import { callQuery } from "@/lib/query/client"
 import { ForeignKeyPickerDialog } from "./foreign-key-picker-dialog"
 
@@ -94,7 +94,10 @@ export function CreateRecordDialog({ backendId, onCreated }: { backendId: string
   // sent (see its own actionBeforeSetValue, e.g. "createdAt") has
   // nothing useful for this dialog to collect - showing an input for it
   // would just be lying about what the user's input will do.
-  const visibleColumns = metadata.columns.filter((column) => !column.ignoreInCreate)
+  const visibleColumns = orderColumns(
+    metadata.columns.filter((column) => !column.ignoreInCreate),
+    (column) => column.column
+  )
 
   return (
     <>

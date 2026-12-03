@@ -114,8 +114,9 @@ function ScopesSection() {
       <div>
         <h2 className="text-lg font-semibold text-admin-text">Scopes</h2>
         <p className="text-sm text-admin-muted">
-          Pick a root table (e.g. AcademicClasses), then give a user some of its rows in a role. Row policies with
-          &quot;in scope of&quot; that table then show the user only data linked to those rows.
+          Pick a root table (e.g. AcademicClasses), then give a user some of its rows in a role. Only tables the
+          orchestration admin has made scope roots (with an &quot;in scope of&quot; row policy) are listed - those
+          policies then show the user only data linked to the rows you give.
         </p>
       </div>
 
@@ -123,6 +124,11 @@ function ScopesSection() {
         <p className="rounded-lg border border-admin-border bg-admin-surface-soft px-3 py-2 text-sm text-admin-muted">
           RBAC isn&apos;t enabled for this database yet. Enable it in orchestration&apos;s Access page, then come back
           to manage scopes.
+        </p>
+      ) : options && options.rootTables.length === 0 ? (
+        <p className="rounded-lg border border-admin-border bg-admin-surface-soft px-3 py-2 text-sm text-admin-muted">
+          No scope root tables yet. The orchestration admin creates one by adding an &quot;in scope of&quot; row policy
+          on orchestration&apos;s Access page - that table then shows up here.
         </p>
       ) : (
         <>

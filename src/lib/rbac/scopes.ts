@@ -50,6 +50,39 @@ async function requireRootTable(table: string) {
   }
 }
 
+/**
+ * The tables the orchestration admin has made scope roots: the ones an
+ * "in scope of" row policy points at. Read from the policies themselves -
+ * their condition (or the rbac.chain_* function a longer chain uses)
+ * checks "root_table = '<root>'". A table no policy uses as a root isn't
+ * offered: scopes on it would change nothing.
+ */
+export async function listScopeRootTables(): Promise<string[]> {
+  const result = await getPool().query<{ name: string }>(
+    `SELECT DISTINCT found.m[1] AS name
+       FROM (
+         SELECT regexp_matches(coalesce(qual, '') || ' ' || coalesce(with_check, ''), 'root_table = ''([^'']+)''', 'g') AS m
+           FROM pg_policies WHERE schemaname = 'public'
+         UNION ALL
+         SELECT regexp_matches(p.prosrc, 'root_table = ''([^'']+)''', 'g')
+           FROM pg_proc p
+          WHERE p.pronamespace = to_regnamespace('rbac') AND p.proname LIKE 'chain\\_%'
+       ) found
+      WHERE to_regclass(format('public.%I', found.m[1])) IS NOT NULL
+      ORDER BY 1`
+  )
+  return result.rows.map((row) => row.name)
+}
+
+async function requireScopeRoot(table: string) {
+  if (!(await listScopeRootTables()).includes(table)) {
+    throw new RbacRuntimeError(
+      `"${table}" isn't a scope root yet - the orchestration admin makes one with an "in scope of" row policy on the Access page.`,
+      409
+    )
+  }
+}
+
 const MAX_ROWS_PAGE = 50
 
 /**
@@ -63,6 +96,7 @@ export async function getRootRows(
   options: { search?: string; page?: number; limit?: number } = {}
 ) {
   await requireRootTable(rootTable)
+  await requireScopeRoot(rootTable)
   const pool = getPool()
   const limit = Math.min(Math.max(Math.trunc(options.limit ?? 20) || 20, 1), MAX_ROWS_PAGE)
   const page = Math.max(Math.trunc(options.page ?? 1) || 1, 1)
@@ -116,9 +150,10 @@ export async function getRootRows(
 }
 
 /**
- * Choices for the scope form: the users and the tables that can be a root
- * (public tables with an "id"). Rows come page by page from getRootRows.
- * Reads only; works whether or not RBAC is enabled (rbacEnabled says which).
+ * Choices for the scope form: the users and the scope roots the
+ * orchestration admin has set up (listScopeRootTables). Rows come page by
+ * page from getRootRows. Reads only; works whether or not RBAC is enabled
+ * (rbacEnabled says which).
  */
 export async function getScopeOptions() {
   const pool = getPool()
@@ -126,19 +161,13 @@ export async function getScopeOptions() {
     pool.query<{ id: string; username: string | null; email: string | null }>(
       `SELECT id, username, email FROM public."User" ORDER BY id`
     ),
-    pool.query<{ name: string }>(
-      `SELECT c.relname::text AS name FROM pg_class c
-        WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
-          AND EXISTS (SELECT 1 FROM pg_attribute a
-                       WHERE a.attrelid = c.oid AND a.attname = 'id' AND a.attnum > 0 AND NOT a.attisdropped)
-        ORDER BY 1`
-    ),
+    listScopeRootTables(),
     pool.query<{ exists: boolean }>(`SELECT to_regclass('rbac.role_scope') IS NOT NULL AS exists`),
   ])
   return {
     rbacEnabled: Boolean(enabled.rows[0]?.exists),
     users: users.rows,
-    rootTables: rootTables.rows.map((row) => row.name),
+    rootTables,
   }
 }
 
@@ -187,6 +216,8 @@ async function readInput(input: ScopeInput) {
 /** Adds root rows to a user's scope in a role. Every id must be a real row. Already there = skipped. */
 export async function addScope(input: ScopeInput) {
   const { role, userId, rootTable, ids } = await readInput(input)
+  // Removing stays allowed on any root, to clean up after a policy is gone.
+  await requireScopeRoot(rootTable)
   const found = await getPool().query<{ id: string }>(
     `SELECT id::text AS id FROM public.${escapeIdentifier(rootTable)} WHERE id::text = ANY ($1::text[])`,
     [ids]

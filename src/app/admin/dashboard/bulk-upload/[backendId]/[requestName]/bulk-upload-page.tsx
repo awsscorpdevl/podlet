@@ -22,6 +22,9 @@ export function BulkUploadPage({ backendId, requestName }: { backendId: string; 
   // chunk's own table doesn't have (e.g. "academicClassId" on a students
   // upload) is treated as plain text.
   const dataTypes = Object.fromEntries((metadata?.columns ?? []).map((column) => [column.column, column.dataType]))
+  const enumValues = Object.fromEntries(
+    (metadata?.columns ?? []).filter((column) => column.enumValues).map((column) => [column.column, column.enumValues!])
+  )
 
   return (
     <div className="min-h-svh bg-admin-bg p-6">
@@ -73,6 +76,7 @@ export function BulkUploadPage({ backendId, requestName }: { backendId: string; 
               requestName={requestName}
               description={description}
               dataTypes={dataTypes}
+              enumValues={enumValues}
               onDone={setLastCreated}
             />
           </div>

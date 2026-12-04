@@ -31,6 +31,9 @@ export function BulkCreateDialog({ backendId }: { backendId: string }) {
   // Each column's real Postgres type - what tells the template and the
   // parser which columns hold dates (see bulk-excel.ts).
   const dataTypes = Object.fromEntries(metadata.columns.map((column) => [column.column, column.dataType]))
+  const enumValues = Object.fromEntries(
+    metadata.columns.filter((column) => column.enumValues).map((column) => [column.column, column.enumValues!])
+  )
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -51,6 +54,7 @@ export function BulkCreateDialog({ backendId }: { backendId: string }) {
           requestName="bulk-create"
           description={bulkCreate}
           dataTypes={dataTypes}
+          enumValues={enumValues}
           onCancel={() => setOpen(false)}
           onDone={() => {
             setOpen(false)

@@ -5,7 +5,13 @@ import { Download, Upload } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import type { ChunkBulkCreate } from "./chunk-metadata"
 import { queryUrl } from "@/lib/query/client"
-import { downloadBulkTemplate, parseBulkSheet, type ColumnDataTypes, type ParsedBulkSheet } from "./bulk-excel"
+import {
+  downloadBulkTemplate,
+  parseBulkSheet,
+  type ColumnDataTypes,
+  type ColumnEnumValues,
+  type ParsedBulkSheet,
+} from "./bulk-excel"
 
 const PREVIEW_ROWS = 5
 
@@ -32,6 +38,7 @@ export function BulkUploadPanel({
   requestName,
   description,
   dataTypes,
+  enumValues = {},
   onDone,
   onCancel,
 }: {
@@ -39,6 +46,8 @@ export function BulkUploadPanel({
   requestName: string
   description: ChunkBulkCreate
   dataTypes: ColumnDataTypes
+  // Enum columns' allowed values: a pick-list in the template, checked on upload.
+  enumValues?: ColumnEnumValues
   onDone: (createdCount: number) => void
   onCancel?: () => void
 }) {
@@ -71,7 +80,7 @@ export function BulkUploadPanel({
     }
     setParsing(true)
     try {
-      setParsed(await parseBulkSheet(file, description.columns, description.maxItems, dataTypes))
+      setParsed(await parseBulkSheet(file, description.columns, description.maxItems, dataTypes, enumValues))
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't read this file.")
     } finally {
@@ -133,7 +142,7 @@ export function BulkUploadPanel({
             size="sm"
             variant="outline"
             className="shrink-0"
-            onClick={() => downloadBulkTemplate(`${backendId}-${requestName}`, description.columns, dataTypes)}
+            onClick={() => downloadBulkTemplate(`${backendId}-${requestName}`, description.columns, dataTypes, enumValues)}
           >
             <Download aria-hidden className="size-3.5" />
             Template

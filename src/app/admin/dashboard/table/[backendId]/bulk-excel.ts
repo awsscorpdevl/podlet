@@ -16,6 +16,24 @@ async function loadExcelJs() {
 // columns get special handling below; anything absent is plain text.
 export type ColumnDataTypes = Record<string, string>
 
+// column -> an enum column's allowed values (e.g. gender: Male, Female).
+// The template gives such a column a pick-list; the parser refuses any
+// other value.
+export type ColumnEnumValues = Record<string, string[]>
+
+const LISTS_SHEET = "Lists"
+// How many rows below the header get the pick-list (Excel data validation
+// is per cell range).
+const VALIDATED_ROWS = 2000
+
+function columnLetter(index: number): string {
+  let letters = ""
+  for (let n = index + 1; n > 0; n = Math.floor((n - 1) / 26)) {
+    letters = String.fromCharCode(65 + ((n - 1) % 26)) + letters
+  }
+  return letters
+}
+
 function isDateColumn(dataType: string | undefined): boolean {
   return dataType === "date"
 }
@@ -32,22 +50,10 @@ function isTimestampColumn(dataType: string | undefined): boolean {
 export async function downloadBulkTemplate(
   backendId: string,
   columns: string[],
-  dataTypes: ColumnDataTypes = {}
+  dataTypes: ColumnDataTypes = {},
+  enumValues: ColumnEnumValues = {}
 ): Promise<void> {
-  const ExcelJS = await loadExcelJs()
-  const workbook = new ExcelJS.Workbook()
-  const sheet = workbook.addWorksheet(backendId.slice(0, 31))
-  sheet.columns = columns.map((column) => ({
-    header: column,
-    key: column,
-    width: Math.max(16, column.length + 4),
-    ...(isDateColumn(dataTypes[column]) ? { style: { numFmt: "dd-mm-yyyy" } } : {}),
-    ...(isTimestampColumn(dataTypes[column]) ? { style: { numFmt: "dd-mm-yyyy hh:mm" } } : {}),
-  }))
-  sheet.getRow(HEADER_ROW).font = { bold: true }
-  sheet.views = [{ state: "frozen", ySplit: HEADER_ROW }]
-
-  const buffer = await workbook.xlsx.writeBuffer()
+  const buffer = await buildBulkTemplate(backendId, columns, dataTypes, enumValues)
   const url = URL.createObjectURL(
     new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" })
   )
@@ -56,6 +62,57 @@ export async function downloadBulkTemplate(
   link.download = `${backendId}-template.xlsx`
   link.click()
   URL.revokeObjectURL(url)
+}
+
+/** The template workbook itself, as .xlsx bytes. */
+export async function buildBulkTemplate(
+  backendId: string,
+  columns: string[],
+  dataTypes: ColumnDataTypes = {},
+  enumValues: ColumnEnumValues = {}
+): Promise<ArrayBuffer> {
+  const ExcelJS = await loadExcelJs()
+  const workbook = new ExcelJS.Workbook()
+  const sheet = workbook.addWorksheet(backendId.slice(0, 31))
+  sheet.columns = columns.map((column) => ({
+    header: column,
+    key: column,
+    width: Math.max(16, column.length + 4, ...(enumValues[column] ?? []).map((value) => value.length + 4)),
+    ...(isDateColumn(dataTypes[column]) ? { style: { numFmt: "dd-mm-yyyy" } } : {}),
+    ...(isTimestampColumn(dataTypes[column]) ? { style: { numFmt: "dd-mm-yyyy hh:mm" } } : {}),
+  }))
+  sheet.getRow(HEADER_ROW).font = { bold: true }
+  sheet.views = [{ state: "frozen", ySplit: HEADER_ROW }]
+
+  // Enum columns get a pick-list. The values live on a hidden "Lists" sheet
+  // (one column each) rather than inline, so commas or long lists can't
+  // break it.
+  const enumColumns = columns.filter((column) => enumValues[column]?.length)
+  if (enumColumns.length > 0) {
+    const lists = workbook.addWorksheet(LISTS_SHEET, { state: "hidden" })
+    enumColumns.forEach((column, listIndex) => {
+      const letter = columnLetter(listIndex)
+      lists.getCell(`${letter}1`).value = column
+      enumValues[column].forEach((value, i) => {
+        lists.getCell(`${letter}${i + 2}`).value = value
+      })
+      const range = `${LISTS_SHEET}!$${letter}$2:$${letter}$${enumValues[column].length + 1}`
+      const sheetColumn = columnLetter(columns.indexOf(column))
+      for (let row = HEADER_ROW + 1; row <= HEADER_ROW + VALIDATED_ROWS; row++) {
+        sheet.getCell(`${sheetColumn}${row}`).dataValidation = {
+          type: "list",
+          allowBlank: true,
+          formulae: [range],
+          showErrorMessage: true,
+          errorStyle: "stop",
+          errorTitle: column,
+          error: `Pick one of: ${enumValues[column].join(", ")}`,
+        }
+      }
+    })
+  }
+
+  return (await workbook.xlsx.writeBuffer()) as ArrayBuffer
 }
 
 // Every value shape exceljs can hand back for a cell, flattened to the
@@ -152,7 +209,8 @@ export async function parseBulkSheet(
   file: File,
   columns: string[],
   maxItems: number,
-  dataTypes: ColumnDataTypes = {}
+  dataTypes: ColumnDataTypes = {},
+  enumValues: ColumnEnumValues = {}
 ): Promise<ParsedBulkSheet> {
   const ExcelJS = await loadExcelJs()
   const workbook = new ExcelJS.Workbook()
@@ -201,6 +259,17 @@ export async function parseBulkSheet(
           })
         }
         row[column] = normalized ?? value
+        return
+      }
+      // An enum cell must be one of its values (typed in another case, e.g.
+      // "male", it's corrected to the exact one).
+      const allowed = enumValues[column]
+      if (allowed?.length) {
+        const match = allowed.find((option) => option.toLowerCase() === value.toLowerCase())
+        if (!match) {
+          problems.push({ sheetRow: rowNumber, field: column, error: `"${value}" isn't allowed - pick one of: ${allowed.join(", ")}` })
+        }
+        row[column] = match ?? value
         return
       }
       row[column] = value

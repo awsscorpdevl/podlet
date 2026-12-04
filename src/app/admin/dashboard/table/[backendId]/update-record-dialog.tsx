@@ -206,6 +206,21 @@ export function UpdateRecordDialog({
                       >
                         {values[column.column] || `Select from ${column.backendChunkReference}…`}
                       </button>
+                    ) : column.enumValues ? (
+                      <select
+                        disabled={!editable}
+                        value={values[column.column] ?? ""}
+                        onChange={(event) => setValues((v) => ({ ...v, [column.column]: event.target.value }))}
+                        className="rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-sm text-admin-text focus:outline-none focus:ring-2 focus:ring-admin-primary disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {/* Only while the row has no value yet - an enum can't be set back to blank text. */}
+                        {!values[column.column] && <option value="">Pick one…</option>}
+                        {column.enumValues.map((value) => (
+                          <option key={value} value={value}>
+                            {value}
+                          </option>
+                        ))}
+                      </select>
                     ) : column.dataType === "boolean" ? (
                       <Switch
                         disabled={!editable}

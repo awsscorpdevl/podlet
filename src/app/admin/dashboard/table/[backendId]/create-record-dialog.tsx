@@ -43,7 +43,14 @@ export function CreateRecordDialog({ backendId, onCreated }: { backendId: string
   function handleOpenChange(next: boolean) {
     setOpen(next)
     if (next) {
-      setValues({})
+      // Columns with a default start with it filled in.
+      setValues(
+        Object.fromEntries(
+          (metadata?.columns ?? [])
+            .filter((column) => column.defaultValue !== undefined)
+            .map((column) => [column.column, column.defaultValue as string])
+        )
+      )
       setError(null)
       setFkField(null)
     }
@@ -147,6 +154,19 @@ export function CreateRecordDialog({ backendId, onCreated }: { backendId: string
                         Generate
                       </button>
                     </div>
+                  ) : column.enumValues ? (
+                    <select
+                      value={values[column.column] ?? ""}
+                      onChange={(event) => setValues((v) => ({ ...v, [column.column]: event.target.value }))}
+                      className="rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-sm text-admin-text focus:outline-none focus:ring-2 focus:ring-admin-primary"
+                    >
+                      <option value="">Pick one…</option>
+                      {column.enumValues.map((value) => (
+                        <option key={value} value={value}>
+                          {value}
+                        </option>
+                      ))}
+                    </select>
                   ) : column.dataType === "boolean" ? (
                     <Switch
                       checked={values[column.column] === "true"}

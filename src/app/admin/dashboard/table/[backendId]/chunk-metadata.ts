@@ -19,6 +19,11 @@ export interface ChunkColumnMetadata {
   // column," so a value still needed internally (e.g. a primary key)
   // stays in the row data without being shown.
   ignoreInRead?: boolean
+  // An enum column's allowed values (dataType "enum") - a form shows a
+  // dropdown of them.
+  enumValues?: string[]
+  // A new row's value when left blank - the create form starts with it.
+  defaultValue?: string
 }
 
 // What the "demo-user" (see every other requestName in this app) can

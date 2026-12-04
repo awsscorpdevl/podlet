@@ -24,6 +24,11 @@ export interface TableColumn {
   // nothing to a reader. The rows still carry them (delete, edit and the
   // pickers need them).
   ignoreInRead?: boolean
+  // An enum column's allowed values, in order (dataType is then "enum").
+  enumValues?: string[]
+  // What a new row gets when the value is left blank (from the table's
+  // create query), for the create form to start with.
+  defaultValue?: string
 }
 
 interface BulkDescription {
@@ -81,7 +86,10 @@ export async function describeTable(name: string, caller: Caller): Promise<Table
   const updateFields = clientFieldNames(byOp.get("update"))
   // A form offers a column only if its query takes it from the client
   // (generated ids and timestamps are filled by the database / podlet).
+  const createRequest = byOp.get("create")?.request ?? {}
   for (const column of columns) {
+    const createDefault = createRequest[column.column]?.default
+    if (createDefault !== undefined) column.defaultValue = String(createDefault)
     if (createFields && !createFields.has(column.column)) column.ignoreInCreate = true
     if (!updateFields || !updateFields.has(column.column)) column.ignoreInUpdate = true
   }
@@ -191,9 +199,12 @@ async function readColumns(table: string): Promise<TableColumn[]> {
     is_primary: boolean
     ref_table: string | null
     ref_column: string | null
+    enum_values: string[] | null
   }>(
     `SELECT a.attname::text AS name,
             c.data_type::text AS data_type,
+            (SELECT array_agg(e.enumlabel::text ORDER BY e.enumsortorder)
+               FROM pg_enum e WHERE e.enumtypid = a.atttypid) AS enum_values,
             EXISTS (
               SELECT 1 FROM pg_constraint p
                WHERE p.conrelid = a.attrelid AND p.contype = 'p' AND a.attnum = ANY(p.conkey)
@@ -218,7 +229,8 @@ async function readColumns(table: string): Promise<TableColumn[]> {
   )
   return result.rows.map((row) => ({
     column: row.name,
-    dataType: row.data_type,
+    dataType: row.enum_values ? "enum" : row.data_type,
+    ...(row.enum_values ? { enumValues: row.enum_values } : {}),
     keyType: row.is_primary ? "primary" : row.ref_table ? "foreign" : "none",
     ...(row.is_primary || row.ref_table ? { ignoreInRead: true } : {}),
     ...(row.ref_table

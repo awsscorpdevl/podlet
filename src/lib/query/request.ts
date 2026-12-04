@@ -61,7 +61,10 @@ async function resolveField(
     return readable.map((column) => `${alias}.${column}`).join(",")
   }
 
-  const missing = raw === undefined || raw === null
+  // A text field left blank counts as not sent when it has a default (a
+  // column default - e.g. the create form's empty input): the default wins.
+  const blankWithDefault = field.type === "TEXT" && field.default !== undefined && raw === ""
+  const missing = raw === undefined || raw === null || blankWithDefault
   if (missing) {
     if (field.default !== undefined) return defaultFor(key, field, columnsOf)
     if (field.required) throw new QueryRequestError(`"${key}" is required.`)
@@ -208,6 +211,11 @@ function resolveRows(key: string, field: QueryField, raw: unknown) {
       }
       const value = (row as Record<string, unknown>)[itemKey]
       if (value === undefined || value === null || value === "") {
+        // A blank cell gets the column's default, if it has one.
+        if (itemField.default !== undefined) {
+          cleaned[itemKey] = String(itemField.default)
+          continue
+        }
         if (itemField.required) rowErrors.push({ row: index, field: itemKey, error: "required" })
         continue
       }

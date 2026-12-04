@@ -6,6 +6,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { ChevronDown, ChevronUp, Filter, Search } from "lucide-react"
 import { useEffect } from "react"
 import { callQuery } from "@/lib/query/client"
+import { parseFilterParam, withFieldFilter } from "./filter-param"
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -55,53 +56,6 @@ export async function fetchUniqueValues(queryId: string, field: string, search: 
   return { values: values.map((value) => value ?? ""), total }
 }
 
-// "FILTER(field:[v1,v2],field:[v3])" -> {field: [v1,v2]} - splitting on
-// "," has to skip commas INSIDE a field's own "[...]" list, since a
-// field can now have more than one selected value.
-function parseActiveFilters(raw: string | null): Record<string, string[]> {
-  if (!raw) {
-    return {}
-  }
-  const match = raw.match(/^FILTER\((.*)\)$/i)
-  if (!match) {
-    return {}
-  }
-
-  const entries: string[] = []
-  let depth = 0
-  let current = ""
-  for (const ch of match[1]) {
-    if (ch === "[") depth++
-    if (ch === "]") depth--
-    if (ch === "," && depth === 0) {
-      entries.push(current)
-      current = ""
-      continue
-    }
-    current += ch
-  }
-  if (current.trim().length > 0) {
-    entries.push(current)
-  }
-
-  const result: Record<string, string[]> = {}
-  for (const entry of entries) {
-    const colonIndex = entry.indexOf(":")
-    if (colonIndex === -1) continue
-    const field = entry.slice(0, colonIndex).trim()
-    const valueMatch = entry
-      .slice(colonIndex + 1)
-      .trim()
-      .match(/^\[(.*)\]$/)
-    if (field && valueMatch) {
-      result[field] = valueMatch[1]
-        .split(",")
-        .map((value) => value.trim())
-        .filter((value) => value.length > 0)
-    }
-  }
-  return result
-}
 
 // "SORT(field1:asc,field2:desc)" -> this field's own direction, or null.
 function parseActiveSort(raw: string | null, field: string): "asc" | "desc" | null {
@@ -169,7 +123,7 @@ export function UniqueFieldDropdown({ queryId, field, label }: { queryId: string
     return () => observer.disconnect()
   }, [open, hasNextPage, isFetchingNextPage, fetchNextPage])
 
-  const activeFilters = parseActiveFilters(searchParams.get("filter"))
+  const activeFilters = parseFilterParam(searchParams.get("filter"))
   const activeFilterValues = activeFilters[field] ?? []
   const activeSort = parseActiveSort(searchParams.get("sort"), field)
   const values = data?.pages.flatMap((page) => page.values) ?? []
@@ -201,21 +155,7 @@ export function UniqueFieldDropdown({ queryId, field, label }: { queryId: string
   }
 
   function handleApply() {
-    const nextFilters = { ...activeFilters }
-    if (pendingValues.length > 0) {
-      nextFilters[field] = pendingValues
-    } else {
-      delete nextFilters[field]
-    }
-
-    const params = new URLSearchParams(searchParams.toString())
-    const entries = Object.entries(nextFilters)
-    if (entries.length > 0) {
-      params.set("filter", `FILTER(${entries.map(([f, vals]) => `${f}:[${vals.join(",")}]`).join(",")})`)
-    } else {
-      params.delete("filter")
-    }
-    params.set("page", "PAGE(1)")
+    const params = withFieldFilter(searchParams, field, pendingValues)
     router.push(`${pathname}?${params.toString()}`)
     setOpen(false)
   }

@@ -39,6 +39,18 @@ export function useDeleteSelection(backendId: string, metadata: ChunkMetadata | 
     })
   }
 
+  // Ticks (or unticks) several rows at once - the header's "whole page" box.
+  function setRows(values: string[], checked: boolean) {
+    setCheckedValues((prev) => {
+      const next = new Set(prev)
+      for (const value of values) {
+        if (checked) next.add(value)
+        else next.delete(value)
+      }
+      return next
+    })
+  }
+
   function resetSelection() {
     setCheckedValues(new Set())
     setDeleteError(null)
@@ -73,6 +85,7 @@ export function useDeleteSelection(backendId: string, metadata: ChunkMetadata | 
     canDelete,
     rowIdentityKey,
     toggleRow,
+    setRows,
     resetSelection,
     confirmDelete,
   }

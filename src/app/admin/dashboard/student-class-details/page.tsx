@@ -17,6 +17,10 @@ export default async function Page({
       requestName="get-with-details"
       title="Student class details"
       hiddenColumns={["createdAt", "updatedAt"]}
+      // A tab per session (the class's, from academic-classes' session enum).
+      tabs={{ column: "session", valuesFrom: "academic-classes" }}
+      // Tick students, then "Promote": a new enrollment in the picked class.
+      promote={{ studentIdColumn: "studentId", labelColumn: "studentName", detailColumns: ["fatherName", "className", "session"] }}
       // Who, then which class, then the rest. The link's own ids (id,
       // studentId, academicClassId) are hidden like every id.
       columnOrder={[

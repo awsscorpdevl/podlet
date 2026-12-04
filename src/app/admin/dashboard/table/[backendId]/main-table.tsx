@@ -11,6 +11,7 @@ import { SearchBox } from "./search-box"
 import { CreateRecordDialog } from "./create-record-dialog"
 import { BulkCreateDialog } from "./bulk-create-dialog"
 import { UpdateRecordDialog } from "./update-record-dialog"
+import { PromoteDialog, type PromoteConfig } from "./promote-dialog"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -44,7 +45,11 @@ export function MainTable({
   ownColumns,
   distinctQueryId,
   relatedUpdate,
+  promote,
 }: {
+  // A "Promote" button for the ticked rows (student class details): new
+  // enrollments in a picked class - see PromoteDialog.
+  promote?: PromoteConfig
   backendId: string
   alias: string | undefined
   columns: string[]
@@ -79,11 +84,18 @@ export function MainTable({
   })
   const fieldDataTypes = { ...buildFieldDataTypes(relatedMetadata), ...buildFieldDataTypes(metadata) }
 
-  const { checkedValues, deleting, deleteError, canDelete, rowIdentityKey, toggleRow, confirmDelete } = useDeleteSelection(
-    backendId,
-    metadata,
-    () => router.refresh()
-  )
+  const { checkedValues, deleting, deleteError, canDelete, rowIdentityKey, toggleRow, setRows, resetSelection, confirmDelete } =
+    useDeleteSelection(backendId, metadata, () => router.refresh())
+
+  // Promoting creates rows of this table, through its bulk-create.
+  const canPromote =
+    Boolean(promote) && metadata?.permissions?.canCreate !== false && Boolean(metadata?.bulkQueries?.["bulk-create"])
+  const selectable = canDelete || canPromote
+  const rowValueOf = (row: Record<string, unknown>) => (rowIdentityKey ? String(row[rowIdentityKey] ?? "") : "")
+  const pageValues = rows.map(rowValueOf).filter(Boolean)
+  const wholePageChecked = pageValues.length > 0 && pageValues.every((value) => checkedValues.has(value))
+  // Only this page's ticked rows - the ones whose details are on screen.
+  const selectedRows = rows.filter((row) => checkedValues.has(rowValueOf(row)))
 
   async function handleConfirm() {
     const ok = await confirmDelete()
@@ -97,6 +109,16 @@ export function MainTable({
       <div className="mb-4 flex items-center justify-between gap-2">
         <SearchBox />
         <div className="flex items-center gap-2">
+          {canPromote && promote && (
+            <PromoteDialog
+              config={promote}
+              rows={selectedRows}
+              onDone={() => {
+                resetSelection()
+                router.refresh()
+              }}
+            />
+          )}
           {canDelete && (
             <Button
               type="button"
@@ -117,7 +139,18 @@ export function MainTable({
         <table className="w-full text-left text-sm">
           <thead className="bg-admin-surface-soft text-admin-muted">
             <tr>
-              {canDelete && <th className="w-8 px-4 py-3" />}
+              {selectable && (
+                <th className="w-8 px-4 py-3">
+                  <input
+                    type="checkbox"
+                    aria-label="Select every row on this page"
+                    checked={wholePageChecked}
+                    disabled={pageValues.length === 0}
+                    onChange={() => setRows(pageValues, !wholePageChecked)}
+                    className="size-4 accent-admin-primary"
+                  />
+                </th>
+              )}
               {columns.map((column) => (
                 <th key={column} className="whitespace-nowrap px-4 py-3 font-medium">
                   {!ownColumns || ownColumns.includes(column) ? (
@@ -140,7 +173,7 @@ export function MainTable({
               const checked = checkedValues.has(rowValue)
               return (
                 <tr key={index} className="border-t border-admin-border">
-                  {canDelete && (
+                  {selectable && (
                     <td className="px-4 py-3">
                       <input
                         type="checkbox"

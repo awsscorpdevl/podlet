@@ -8,6 +8,10 @@ import { buildClientConditions } from "./client-conditions"
 import { orderColumns, type ChunkMetadata } from "./chunk-metadata"
 import { queryUrl } from "@/lib/query/client"
 import { fetchQuery } from "@/lib/query/definitions"
+import { describeTable } from "@/lib/query/table-meta"
+import { parseFilterParam } from "./filter-param"
+import { EnumTabs } from "./enum-tabs"
+import type { PromoteConfig } from "./promote-dialog"
 
 // Rows/columns are still fetched server-side straight from
 // sort/limit/page/filter in the URL (pagination below stays plain
@@ -49,44 +53,6 @@ function parseSortDsl(raw: string): { field: string; direction: string }[] {
   })
 }
 
-// "FILTER(field:[v1,v2],field2:[v3])" -> {field: [v1,v2], field2: [v3]} -
-// splitting on "," has to skip commas INSIDE a field's own "[...]" list.
-function parseFilterDsl(raw: string): Record<string, string[]> {
-  const match = raw.match(/^FILTER\((.*)\)$/i)
-  const body = match ? match[1].trim() : ""
-  if (!body) {
-    return {}
-  }
-  const entries: string[] = []
-  let depth = 0
-  let current = ""
-  for (const ch of body) {
-    if (ch === "[") depth++
-    if (ch === "]") depth--
-    if (ch === "," && depth === 0) {
-      entries.push(current)
-      current = ""
-      continue
-    }
-    current += ch
-  }
-  if (current.trim().length > 0) {
-    entries.push(current)
-  }
-  const result: Record<string, string[]> = {}
-  for (const entry of entries) {
-    const colonIndex = entry.indexOf(":")
-    if (colonIndex === -1) continue
-    const field = entry.slice(0, colonIndex).trim()
-    const listMatch = entry.slice(colonIndex + 1).trim().match(/^\[(.*)\]$/)
-    if (!field || !listMatch) continue
-    result[field] = listMatch[1]
-      .split(",")
-      .map((value) => value.trim())
-      .filter((value) => value.length > 0)
-  }
-  return result
-}
 
 // "SEARCH(term:[*])" -> "term" - this app's own UniqueFieldDropdown
 // always scopes to "*" (every known column), never one specific field.
@@ -123,8 +89,17 @@ export async function ChunkTable({
   hiddenColumns = [],
   columnOrder,
   relatedUpdate,
+  tabs,
+  promote,
   searchParams,
 }: {
+  // See MainTable's own promote.
+  promote?: PromoteConfig
+  // One tab per value of an enum column (plus "All") above the table, each
+  // filtering the list to that value - e.g. a tab per session. "valuesFrom"
+  // is the table the column's enum belongs to when the list joins it in
+  // (student-class details' session comes from academic-classes).
+  tabs?: { column: string; valuesFrom?: string }
   backendId: string
   requestName: string
   title?: string
@@ -196,8 +171,17 @@ export async function ChunkTable({
   const filterColumns = sortField?.columns ?? metadata?.columns.map((column) => column.column)
   const distinctQueryId = ownDistinct ? ownDistinct.id : `${backendId}.distinct-values`
 
+  // The tabs' values: the column's enum values, read from the database.
+  const tabColumns =
+    tabs?.valuesFrom && tabs.valuesFrom !== backendId
+      ? (await describeTable(tabs.valuesFrom, { userId: session.userId, isOwner: session.userAccountType === "owner" }))
+          ?.metadata.columns
+      : metadata?.columns
+  const tabValues = tabs ? tabColumns?.find((column) => column.column === tabs.column)?.enumValues : undefined
+  const tabField = tabs && listAlias ? `${listAlias}.${tabs.column}` : undefined
+
   const sortBy = sort ? parseSortDsl(sort) : []
-  const filters = filter ? parseFilterDsl(filter) : {}
+  const filters = parseFilterParam(filter)
   const searchTerm = search ? parseSearchDsl(search) : ""
   const knownColumns = listAlias && filterColumns ? filterColumns.map((column) => `${listAlias}.${column}`) : []
   const clientConditions = buildClientConditions(filters, searchTerm, knownColumns)
@@ -271,6 +255,9 @@ export async function ChunkTable({
     <div className="min-h-svh bg-admin-bg p-6">
       <div className="mx-auto max-w-5xl">
         <h1 className="mb-4 text-2xl font-bold text-admin-text">{title ?? backendId}</h1>
+        {tabField && tabValues?.length ? (
+          <EnumTabs field={tabField} values={tabValues} active={filters[tabField]} />
+        ) : null}
         <QueryProvider>
           <MainTable
             backendId={backendId}
@@ -279,6 +266,7 @@ export async function ChunkTable({
             rows={rows}
             ownColumns={filterColumns}
             distinctQueryId={distinctQueryId}
+            promote={promote}
             relatedUpdate={relatedUpdate}
           />
         </QueryProvider>

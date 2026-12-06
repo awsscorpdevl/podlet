@@ -32,6 +32,8 @@ const TABLES = [
   // { title: "Students + course upload", url: "/admin/dashboard/bulk-upload/students/create-with-class" },
   // Enrollments joined with student + course details.
   { title: "Enrollments", url: "/admin/dashboard/enrollments" },
+  // Which subjects each course teaches (many-to-many), with a tab per session.
+  { title: "Course subjects", url: "/admin/dashboard/course-subjects" },
 ]
 
 // Team/access-management-adjacent tables - moved out of the plain

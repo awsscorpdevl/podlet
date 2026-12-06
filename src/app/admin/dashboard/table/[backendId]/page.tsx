@@ -7,7 +7,7 @@ import { MainTable } from "./main-table"
 import { buildClientConditions } from "./client-conditions"
 import { orderColumns, type ChunkMetadata } from "./chunk-metadata"
 import { queryUrl } from "@/lib/query/client"
-import { fetchQuery } from "@/lib/query/definitions"
+import { OrchestrationAccessError, fetchQuery } from "@/lib/query/definitions"
 import { describeTable } from "@/lib/query/table-meta"
 import { parseFilterParam } from "./filter-param"
 import { EnumTabs } from "./enum-tabs"
@@ -23,6 +23,21 @@ import type { PromoteConfig } from "./promote-dialog"
 // column header's UniqueFieldDropdown) has a QueryClient to fetch with.
 
 const PAGE_SIZE_OPTIONS = [5, 10, 25, 50]
+
+// The page's title and one message in place of the table (a refused or
+// failed request).
+function PageMessage({ title, message }: { title: string; message: string }) {
+  return (
+    <div className="min-h-svh bg-admin-bg p-6">
+      <div className="mx-auto max-w-5xl">
+        <h1 className="mb-4 text-2xl font-bold text-admin-text">{title}</h1>
+        <p className="rounded-xl border border-admin-border bg-admin-surface px-4 py-6 text-center text-admin-muted">
+          {message}
+        </p>
+      </div>
+    </div>
+  )
+}
 
 // "KEYWORD(n)" -> n - both "LIMIT(n)" and "PAGE(n)" share this shape.
 function parseNumberParam(raw: string | undefined, keyword: string): number | undefined {
@@ -162,21 +177,31 @@ export async function ChunkTable({
   // its table, so it's that table's columns. Its column dropdowns use the
   // query's own "<id>.distinct-values" when there is one.
   const listQueryId = `${backendId}.${requestName}`
-  const [listQuery, ownDistinct] = await Promise.all([
-    fetchQuery(listQueryId),
-    requestName === "get" ? Promise.resolve(null) : fetchQuery(`${listQueryId}.distinct-values`),
-  ])
+  let listQuery: Awaited<ReturnType<typeof fetchQuery>>
+  let ownDistinct: Awaited<ReturnType<typeof fetchQuery>>
+  // The tabs' values: the column's enum values, read from the database.
+  let tabColumns = metadata?.columns
+  try {
+    ;[listQuery, ownDistinct] = await Promise.all([
+      fetchQuery(listQueryId),
+      requestName === "get" ? Promise.resolve(null) : fetchQuery(`${listQueryId}.distinct-values`),
+    ])
+    if (tabs?.valuesFrom && tabs.valuesFrom !== backendId) {
+      tabColumns = (
+        await describeTable(tabs.valuesFrom, { userId: session.userId, isOwner: session.userAccountType === "owner" })
+      )?.metadata.columns
+    }
+  } catch (error) {
+    // Orchestration refused or couldn't be reached: say so, don't crash.
+    if (error instanceof OrchestrationAccessError) {
+      return <PageMessage title={title ?? backendId} message={error.message} />
+    }
+    throw error
+  }
   const sortField = Object.values(listQuery?.request ?? {}).find((field) => field.type === "SORTING_LIST")
   const listAlias = sortField?.alias ?? metadata?.alias
   const filterColumns = sortField?.columns ?? metadata?.columns.map((column) => column.column)
   const distinctQueryId = ownDistinct ? ownDistinct.id : `${backendId}.distinct-values`
-
-  // The tabs' values: the column's enum values, read from the database.
-  const tabColumns =
-    tabs?.valuesFrom && tabs.valuesFrom !== backendId
-      ? (await describeTable(tabs.valuesFrom, { userId: session.userId, isOwner: session.userAccountType === "owner" }))
-          ?.metadata.columns
-      : metadata?.columns
   const tabValues = tabs ? tabColumns?.find((column) => column.column === tabs.column)?.enumValues : undefined
   const tabField = tabs && listAlias ? `${listAlias}.${tabs.column}` : undefined
 
@@ -202,16 +227,7 @@ export async function ChunkTable({
   const body = await res.json()
 
   if (!res.ok) {
-    return (
-      <div className="min-h-svh bg-admin-bg p-6">
-        <div className="mx-auto max-w-5xl">
-          <h1 className="mb-4 text-2xl font-bold text-admin-text">{title ?? backendId}</h1>
-          <p className="rounded-xl border border-admin-border bg-admin-surface px-4 py-6 text-center text-admin-muted">
-            {body?.error ?? "Request failed"}
-          </p>
-        </div>
-      </div>
-    )
+    return <PageMessage title={title ?? backendId} message={body?.error ?? "Request failed"} />
   }
 
   // Shaped by the route (the query's own outputType) - rows keyed by bare

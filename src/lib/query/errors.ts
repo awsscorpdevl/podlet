@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { RowListValidationError } from "@/lib/compiler/sql-fields"
 import { RbacRuntimeError } from "@/lib/rbac/as-group-role"
+import { OrchestrationAccessError } from "./definitions"
 import { QueryRequestError } from "./types"
 
 // A failed query, as the JSON reply a frontend can show. Postgres's own
@@ -10,7 +11,11 @@ export function queryErrorResponse(error: unknown) {
     // Every bad row at once, for an upload preview to highlight.
     return NextResponse.json({ error: error.message, field: error.field, rowErrors: error.rowErrors }, { status: 422 })
   }
-  if (error instanceof QueryRequestError || error instanceof RbacRuntimeError) {
+  if (
+    error instanceof QueryRequestError ||
+    error instanceof RbacRuntimeError ||
+    error instanceof OrchestrationAccessError
+  ) {
     return NextResponse.json({ error: error.message }, { status: error.status })
   }
 

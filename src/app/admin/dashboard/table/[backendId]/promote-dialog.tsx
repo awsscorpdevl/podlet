@@ -16,11 +16,11 @@ import {
 import { callQuery } from "@/lib/query/client"
 import { escapeConditionLiteral } from "./client-conditions"
 
-// "Promote" on student class details: the ticked rows' students get a NEW
-// enrollment (a student-class row) in the class picked here - e.g. last
-// session's 5 A into next session's 6. Their current enrollments stay, so a
-// student keeps one row per session. Students already in the picked class
-// are skipped, not doubled (the table allows a student once per class).
+// "Promote" on Enrollments: the ticked rows' students get a NEW enrollment
+// in the course picked here - e.g. last session's 5 A into next session's 6.
+// Their current enrollments stay, so a student keeps one per session.
+// Students already in the picked course are skipped, not doubled (the
+// table allows a student once per course).
 
 export interface PromoteConfig {
   // Which row columns hold the student's id and name, and the shown extras.
@@ -29,20 +29,25 @@ export interface PromoteConfig {
   detailColumns?: string[]
 }
 
-interface AcademicClass {
+interface Course {
   id: string
   className: string
   code: string | null
   session: string | null
 }
 
-async function fetchClasses(): Promise<AcademicClass[]> {
-  const { rows } = await callQuery<{ rows: AcademicClass[] }>("academic-classes.get", {
+// The tables involved, and the alias their generated queries use for them
+// ("Courses" -> C, "Enrollments" -> E - see orchestration's toAlias).
+const COURSES = { name: "courses", alias: "C" }
+const ENROLLMENTS = { name: "enrollments", alias: "E" }
+
+async function fetchClasses(): Promise<Course[]> {
+  const { rows } = await callQuery<{ rows: Course[] }>(`${COURSES.name}.get`, {
     limit: 200,
-    // Newest session first; within one, the order the classes were made in.
+    // Newest session first; within one, the order the courses were made in.
     sort: [
-      { field: "AC.session", direction: "desc" },
-      { field: "AC.id", direction: "asc" },
+      { field: `${COURSES.alias}.session`, direction: "desc" },
+      { field: `${COURSES.alias}.id`, direction: "asc" },
     ],
   })
   return rows
@@ -69,7 +74,7 @@ export function PromoteDialog({
     enabled: open,
   })
   const bySession = useMemo(() => {
-    const groups = new Map<string, AcademicClass[]>()
+    const groups = new Map<string, Course[]>()
     for (const cls of classes ?? []) {
       const key = cls.session ?? "No session"
       groups.set(key, [...(groups.get(key) ?? []), cls])
@@ -106,18 +111,19 @@ export function PromoteDialog({
     try {
       // Who's already in the picked class - skipped, so nothing is doubled.
       const ids = students.map((student) => student.id)
-      const already = await callQuery<{ rows: { studentId: string }[] }>("student-class.get", {
+      const e = ENROLLMENTS.alias
+      const already = await callQuery<{ rows: { studentId: string }[] }>(`${ENROLLMENTS.name}.get`, {
         limit: 200,
-        filter: `SC.academicClassId = "${escapeConditionLiteral(classId)}" AND (${ids
-          .map((id) => `SC.studentId = "${escapeConditionLiteral(id)}"`)
+        filter: `${e}.courseId = "${escapeConditionLiteral(classId)}" AND (${ids
+          .map((id) => `${e}.studentId = "${escapeConditionLiteral(id)}"`)
           .join(" OR ")})`,
       })
       const enrolled = new Set(already.rows.map((row) => String(row.studentId)))
       const toEnroll = ids.filter((id) => !enrolled.has(id))
 
       if (toEnroll.length > 0) {
-        await callQuery("student-class.bulk-create", {
-          rows: toEnroll.map((studentId) => ({ studentId, academicClassId: classId })),
+        await callQuery(`${ENROLLMENTS.name}.bulk-create`, {
+          rows: toEnroll.map((studentId) => ({ studentId, courseId: classId })),
         })
       }
       setResult(

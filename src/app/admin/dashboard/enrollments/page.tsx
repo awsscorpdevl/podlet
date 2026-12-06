@@ -1,0 +1,46 @@
+import { ChunkTable } from "../table/[backendId]/page"
+
+// Tables -> Enrollments: every enrollment (a student in a course) with the
+// student's and the course's details joined in - enrollments'
+// "get-with-details" request - plus search, filters, sort, pages,
+// create/update/delete, a tab per session and "Promote". For a member it
+// runs inside their group role, so without read permission on Students /
+// Courses the whole request is refused and that's what the page shows.
+export default async function Page({
+  searchParams,
+}: {
+  searchParams: Promise<{ sort?: string; limit?: string; page?: string; filter?: string; search?: string }>
+}) {
+  return (
+    <ChunkTable
+      backendId="enrollments"
+      requestName="get-with-details"
+      title="Enrollments"
+      hiddenColumns={["createdAt", "updatedAt"]}
+      // A tab per session (the course's, from courses' session enum).
+      tabs={{ column: "session", valuesFrom: "courses" }}
+      // Tick students, then "Promote": a new enrollment in the picked course.
+      promote={{ studentIdColumn: "studentId", labelColumn: "studentName", detailColumns: ["fatherName", "className", "session"] }}
+      // Who, then which course, then the rest. The enrollment's own ids (id,
+      // studentId, courseId) are hidden like every id.
+      columnOrder={[
+        "studentName",
+        "fatherName",
+        "motherName",
+        "className",
+        "classCode",
+        "session",
+        "gender",
+        "caste",
+        "dateOfBirth",
+        "scholarNumber",
+        "SSSMID",
+        "adhaarCardId",
+        "mobileNumber",
+      ]}
+      // Edits the row's student through the students table's own "update".
+      relatedUpdate={{ backendId: "students", idColumn: "studentId", label: "Edit student" }}
+      searchParams={await searchParams}
+    />
+  )
+}

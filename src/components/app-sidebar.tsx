@@ -25,14 +25,13 @@ import {
 // session. Swap for a fetched list once that page exists.
 const TABLES = [
   // { title: "Students", url: "/admin/dashboard/table/students" },
-  // { title: "Student Class", url: "/admin/dashboard/table/student-class" },
+  // { title: "Enrollments (plain)", url: "/admin/dashboard/table/enrollments" },
   // Its own page: the table with a tab per session.
-  { title: "Academic Classes", url: "/admin/dashboard/academic-classes" },
-  // Temporary - Excel upload of new students, each placed in a class.
-  // { title: "Students + class upload", url: "/admin/dashboard/bulk-upload/students/create-with-class" },
-  // Student classes joined with student + academic class details.
-  { title: "Student class details", url: "/admin/dashboard/student-class-details" },
-  
+  { title: "Courses", url: "/admin/dashboard/courses" },
+  // Temporary - Excel upload of new students, each placed in a course.
+  // { title: "Students + course upload", url: "/admin/dashboard/bulk-upload/students/create-with-class" },
+  // Enrollments joined with student + course details.
+  { title: "Enrollments", url: "/admin/dashboard/enrollments" },
 ]
 
 // Team/access-management-adjacent tables - moved out of the plain

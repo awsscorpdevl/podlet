@@ -114,7 +114,7 @@ function ScopesSection() {
       <div>
         <h2 className="text-lg font-semibold text-admin-text">Scopes</h2>
         <p className="text-sm text-admin-muted">
-          Pick a root table (e.g. AcademicClasses), then give a user some of its rows in a role. Only tables the
+          Pick a root table (e.g. Courses), then give a user some of its rows in a role. Only tables the
           orchestration admin has made scope roots (with an &quot;in scope of&quot; row policy) are listed - those
           policies then show the user only data linked to the rows you give.
         </p>

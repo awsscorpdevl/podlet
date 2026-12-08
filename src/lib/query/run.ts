@@ -3,7 +3,7 @@ import { getPool } from "@/lib/db/pool"
 import { compileRawSql } from "@/lib/compiler/raw-sql-compiler"
 import { shapeOutput } from "@/lib/compiler/output-shaper"
 import type { FieldDefinition } from "@/lib/compiler/sql-fields"
-import { resolveUserRole, runAsGroupRole } from "@/lib/rbac/as-group-role"
+import { APP_USER_SETTING, resolveUserRole, runAsGroupRole } from "@/lib/rbac/as-group-role"
 import { resolveRequest } from "./request"
 import { QueryRequestError, type BackendQuery, type QueryField } from "./types"
 
@@ -58,7 +58,7 @@ export async function runQuery(query: BackendQuery, body: Record<string, unknown
   const results =
     role !== null
       ? await runAsGroupRole(role, caller!.userId, execute)
-      : await inTransaction(execute)
+      : await inTransaction(execute, caller?.userId ?? null)
   return query.response ? shapeOutput(query.response, results, query.id) : results
 }
 
@@ -83,10 +83,17 @@ function toCompilerFields(fields: Record<string, QueryField>): Record<string, Fi
   )
 }
 
-async function inTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+// The owner's (and public queries') transaction, as podlet's own login
+// (podlet_admin). The signed-in user goes into app.user_id too, so an
+// "in scope of" row rule on podlet_admin can find their scopes.
+async function inTransaction<T>(fn: (client: PoolClient) => Promise<T>, userId: string | null = null): Promise<T> {
   const client = await getPool().connect()
   try {
     await client.query("BEGIN")
+    if (userId !== null) {
+      // true = for this transaction only.
+      await client.query("SELECT set_config($1, $2, true)", [APP_USER_SETTING, userId])
+    }
     const result = await fn(client)
     await client.query("COMMIT")
     return result

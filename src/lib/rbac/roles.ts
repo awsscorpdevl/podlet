@@ -1,5 +1,5 @@
 import { getPool } from "@/lib/db/pool"
-import { RbacRuntimeError } from "@/lib/rbac/as-group-role"
+import { PODLET_ADMIN_ROLE, RbacRuntimeError } from "@/lib/rbac/as-group-role"
 
 // Database group roles - read only in podlet. Roles, and what each may do
 // (table/column permissions, row policies), are created by the admin in
@@ -21,6 +21,10 @@ export interface Role {
  * own (pg_*) or Neon's - the same list orchestration shows. memberCount
  * leaves out the app's own DB user (it's a member of every role it made).
  */
+// podlet_admin (podlet's own login, the top role) is listed too, so a user
+// can be given scopes as it (for its "in scope of" row rules).
+export { PODLET_ADMIN_ROLE }
+
 export async function listRoles(): Promise<Role[]> {
   const result = await getPool().query<Role>(
     `SELECT r.rolname AS name,
@@ -29,10 +33,10 @@ export async function listRoles(): Promise<Role[]> {
               WHERE m.roleid = r.oid
                 AND m.member <> (SELECT oid FROM pg_roles WHERE rolname = current_user))::int AS "memberCount"
        FROM pg_roles r
-      WHERE NOT r.rolcanlogin AND NOT r.rolsuper AND r.oid >= 16384
+      WHERE (NOT r.rolcanlogin OR r.rolname = $2) AND NOT r.rolsuper AND r.oid >= 16384
         AND r.rolname NOT LIKE 'pg\\_%' AND r.rolname NOT LIKE 'neon%'
-      ORDER BY r.rolname`,
-    [`${ROLE_TAG}%`]
+      ORDER BY (r.rolname = $2) DESC, r.rolname`,
+    [`${ROLE_TAG}%`, PODLET_ADMIN_ROLE]
   )
   return result.rows
 }

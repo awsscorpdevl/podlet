@@ -20,6 +20,10 @@ import { getPool } from "@/lib/db/pool"
 // rbac.role_scope) compare against.
 export const APP_USER_SETTING = "app.user_id"
 
+// Podlet's own login, made on orchestration's Client database page: read /
+// add / edit / delete rows, no structure changes; the top role.
+export const PODLET_ADMIN_ROLE = "podlet_admin"
+
 /** A refusal with its HTTP status (no group role, unknown group, ...). */
 export class RbacRuntimeError extends Error {
   constructor(
@@ -131,8 +135,11 @@ export async function runAsGroupRole<T>(
   userId: string | null,
   fn: (client: PoolClient) => Promise<T>
 ): Promise<T> {
-  // Never a Postgres/Neon/superuser role - only a custom, no-login group.
-  if (!(await isGroupRole(role))) {
+  // Never a Postgres/Neon/superuser role - only a custom, no-login group,
+  // or podlet's own login (podlet_admin) when podlet is connected as it:
+  // then there's nothing to switch into, only the user to set.
+  const asSelf = role === PODLET_ADMIN_ROLE && (await connectedAs()) === role
+  if (!asSelf && !(await isGroupRole(role))) {
     throw new RbacRuntimeError(`"${role}" is not a group role.`, 403)
   }
   const client = await getPool().connect()
@@ -140,12 +147,14 @@ export async function runAsGroupRole<T>(
   // pasted into a SQL editor); fn's own SQL is logged by whatever runs it.
   const log = (line: string) => console.log(`[as-group-role] ${line}`)
   try {
-    await ensureCanSwitchTo(client, role)
+    if (!asSelf) await ensureCanSwitchTo(client, role)
     log("BEGIN;")
     await client.query("BEGIN")
-    const setRole = `SET LOCAL ROLE ${escapeIdentifier(role)};`
-    log(setRole)
-    await client.query(setRole)
+    if (!asSelf) {
+      const setRole = `SET LOCAL ROLE ${escapeIdentifier(role)};`
+      log(setRole)
+      await client.query(setRole)
+    }
     if (userId !== null) {
       // true = for this transaction only.
       log(`SELECT set_config('${APP_USER_SETTING}', '${userId.replace(/'/g, "''")}', true);`)
@@ -162,6 +171,20 @@ export async function runAsGroupRole<T>(
   } finally {
     client.release()
   }
+}
+
+// The login podlet's pool connects as (cached - it never changes while
+// the app runs).
+let connectedAsCache: Promise<string> | null = null
+function connectedAs(): Promise<string> {
+  connectedAsCache ??= getPool()
+    .query<{ user: string }>("SELECT current_user AS user")
+    .then((result) => result.rows[0].user)
+    .catch((error) => {
+      connectedAsCache = null
+      throw error
+    })
+  return connectedAsCache
 }
 
 // Same rule as orchestration's groups list: a custom NOLOGIN role that's not

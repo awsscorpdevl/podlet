@@ -14,6 +14,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog"
 import { callQuery } from "@/lib/query/client"
+import { FULL_SCREEN_ON_PHONE } from "@/components/mobile-dialog"
 import { escapeConditionLiteral } from "./client-conditions"
 
 // "Promote" on Enrollments: the ticked rows' students get a NEW enrollment
@@ -144,7 +145,7 @@ export function PromoteDialog({
         <GraduationCap aria-hidden className="size-3.5" />
         {`Promote${students.length > 0 ? ` (${students.length})` : ""}`}
       </DialogTrigger>
-      <DialogContent className="flex h-[85vh] flex-col sm:max-w-lg">
+      <DialogContent className={`flex h-[85vh] flex-col sm:max-w-lg ${FULL_SCREEN_ON_PHONE}`}>
         <DialogHeader className="shrink-0">
           <DialogTitle>
             Promote {students.length} student{students.length === 1 ? "" : "s"}
@@ -183,7 +184,23 @@ export function PromoteDialog({
           </label>
 
           <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-admin-border">
-            <table className="w-full text-left text-sm">
+            {/* Phones: one card per student; the table from "sm" up. */}
+            <ul className="divide-y divide-admin-border sm:hidden">
+              {students.map(({ id, row }) => (
+                <li key={id} className="px-3 py-2">
+                  <p className="font-medium text-admin-text">{String(row[config.labelColumn] ?? id)}</p>
+                  {(config.detailColumns ?? []).length > 0 && (
+                    <p className="text-xs text-admin-muted">
+                      {(config.detailColumns ?? [])
+                        .map((column) => (row[column] == null ? null : String(row[column])))
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                  )}
+                </li>
+              ))}
+            </ul>
+            <table className="hidden w-full text-left text-sm sm:table">
               <thead className="sticky top-0 bg-admin-surface-soft text-xs text-admin-muted">
                 <tr>
                   <th className="px-3 py-2 font-medium">Student</th>

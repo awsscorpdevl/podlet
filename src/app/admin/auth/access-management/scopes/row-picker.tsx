@@ -5,6 +5,7 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import { ChevronLeft, ChevronRight, ListChecks, Search, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
+import { FULL_SCREEN_ON_PHONE } from "@/components/mobile-dialog"
 
 // Picks several rows of a root table in a dialog: the table with all its
 // columns, a search (runs on the Search button or Enter - not while typing)
@@ -87,7 +88,7 @@ export function RowPicker({
         </DialogTrigger>
 
         {/* Fixed size: only the table body scrolls. */}
-        <DialogContent className="flex h-[80vh] flex-col overflow-hidden sm:max-w-5xl">
+        <DialogContent className={`flex h-[80vh] flex-col overflow-hidden sm:max-w-5xl ${FULL_SCREEN_ON_PHONE}`}>
           <DialogHeader className="shrink-0">
             <DialogTitle>
               Pick <span className="font-mono">{rootTable}</span> rows
@@ -130,7 +131,46 @@ export function RowPicker({
           </form>
 
           <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-admin-border">
-            <table className={`w-full text-left text-xs ${isFetching ? "opacity-60" : ""}`}>
+            {/* Phones: one card per row (tap to tick); the table from "sm" up. */}
+            <ul className={`divide-y divide-admin-border sm:hidden ${isFetching ? "opacity-60" : ""}`}>
+              {error ? (
+                <li className="px-3 py-6 text-center text-sm text-destructive">{error.message}</li>
+              ) : !data ? (
+                <li className="px-3 py-6 text-center text-sm text-admin-muted">Loading…</li>
+              ) : data.rows.length === 0 ? (
+                <li className="px-3 py-6 text-center text-sm text-admin-muted">
+                  {search ? `No ${rootTable} rows match "${search}".` : `No rows in ${rootTable}.`}
+                </li>
+              ) : (
+                data.rows.map((row) => (
+                  <li key={row.id}>
+                    <button
+                      type="button"
+                      onClick={() => toggle(row)}
+                      className={`flex w-full items-start gap-3 px-3 py-2.5 text-left ${pickedIds.has(row.id) ? "bg-admin-primary-soft" : ""}`}
+                    >
+                      <input
+                        type="checkbox"
+                        readOnly
+                        tabIndex={-1}
+                        checked={pickedIds.has(row.id)}
+                        aria-label={`Pick ${row.id}`}
+                        className="mt-0.5 size-4 shrink-0"
+                      />
+                      <span className="grid min-w-0 flex-1 grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
+                        {data.columns.map((column) => (
+                          <span key={column} className="contents">
+                            <span className="font-mono text-admin-muted">{column}</span>
+                            <span className="truncate text-admin-text">{formatValue(row.values[column])}</span>
+                          </span>
+                        ))}
+                      </span>
+                    </button>
+                  </li>
+                ))
+              )}
+            </ul>
+            <table className={`hidden w-full text-left text-xs sm:table ${isFetching ? "opacity-60" : ""}`}>
               <thead className="sticky top-0 bg-admin-surface-soft text-admin-muted">
                 <tr>
                   <th className="w-8 px-3 py-2">
@@ -190,7 +230,7 @@ export function RowPicker({
             </table>
           </div>
 
-          <div className="flex shrink-0 items-center justify-between gap-2 text-xs text-admin-muted">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 text-xs text-admin-muted">
             <span>
               {data ? `${data.total} row${data.total === 1 ? "" : "s"}${search ? ` match "${search}"` : ""}` : ""} ·{" "}
               {value.length} picked

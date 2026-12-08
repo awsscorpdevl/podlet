@@ -19,7 +19,7 @@ export function EnumTabs({ field, values, active = [] }: { field: string; values
 
   const tabs = [{ label: "All", value: "" }, ...values.map((value) => ({ label: value, value }))]
   return (
-    <div role="tablist" className="mb-4 flex flex-wrap gap-1 border-b border-admin-border">
+    <div role="tablist" className="mb-4 flex gap-1 overflow-x-auto border-b border-admin-border sm:flex-wrap">
       {tabs.map((tab) => {
         const selected = current === tab.value
         return (
@@ -28,7 +28,7 @@ export function EnumTabs({ field, values, active = [] }: { field: string; values
             role="tab"
             aria-selected={selected}
             href={href(tab.value ? [tab.value] : [])}
-            className={`-mb-px rounded-t-md border-b-2 px-3 py-2 text-sm font-medium transition-colors ${
+            className={`-mb-px shrink-0 whitespace-nowrap rounded-t-md border-b-2 px-3 py-2 text-sm font-medium transition-colors ${
               selected
                 ? "border-admin-primary text-admin-primary-strong"
                 : "border-transparent text-admin-muted hover:border-admin-border hover:text-admin-text"

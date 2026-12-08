@@ -13,6 +13,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Switch } from "@/components/ui/switch"
+import { FULL_SCREEN_ON_PHONE } from "@/components/mobile-dialog"
 import { type CourseSubject, createLinks, fetchCourses, fetchSubjects } from "./data"
 
 // Links many courses to many subjects in one go: tick courses (left) and
@@ -108,7 +109,7 @@ export function AssignSubjectsDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="flex h-[85vh] flex-col sm:max-w-3xl">
+      <DialogContent className={`flex h-[85vh] flex-col sm:max-w-3xl ${FULL_SCREEN_ON_PHONE}`}>
         <DialogHeader className="shrink-0">
           <DialogTitle>Assign subjects</DialogTitle>
           <DialogDescription>

@@ -121,9 +121,9 @@ export function MainTable({
 
   return (
     <>
-      <div className="mb-4 flex items-center justify-between gap-2">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <SearchBox />
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {canPromote && promote && (
             <PromoteDialog
               config={promote}
@@ -161,7 +161,7 @@ export function MainTable({
           <thead className="bg-admin-surface-soft text-admin-muted">
             <tr>
               {selectable && (
-                <th className="w-8 px-4 py-3">
+                <th className="w-8 px-3 py-2 sm:px-4 sm:py-3">
                   <input
                     type="checkbox"
                     aria-label="Select every row on this page"
@@ -173,7 +173,7 @@ export function MainTable({
                 </th>
               )}
               {columns.map((column) => (
-                <th key={column} className="whitespace-nowrap px-4 py-3 font-medium">
+                <th key={column} className="whitespace-nowrap px-3 py-2 sm:px-4 sm:py-3 font-medium">
                   {!ownColumns || ownColumns.includes(column) ? (
                     <UniqueFieldDropdown
                       queryId={distinctQueryId ?? `${backendId}.distinct-values`}
@@ -185,7 +185,7 @@ export function MainTable({
                   )}
                 </th>
               ))}
-              {columns.length > 0 && <th className="w-px px-4 py-3" />}
+              {columns.length > 0 && <th className="w-px px-3 py-2 sm:px-4 sm:py-3" />}
             </tr>
           </thead>
           <tbody>
@@ -195,7 +195,7 @@ export function MainTable({
               return (
                 <tr key={index} className="border-t border-admin-border">
                   {selectable && (
-                    <td className="px-4 py-3">
+                    <td className="px-3 py-2 sm:px-4 sm:py-3">
                       <input
                         type="checkbox"
                         checked={checked}
@@ -206,7 +206,7 @@ export function MainTable({
                     </td>
                   )}
                   {columns.map((column) => (
-                    <td key={column} className="whitespace-nowrap px-4 py-3 text-admin-text">
+                    <td key={column} className="whitespace-nowrap px-3 py-2 sm:px-4 sm:py-3 text-admin-text">
                       {assignees?.column === column ? (
                         <AssigneesCell row={row} config={assignees} />
                       ) : (
@@ -215,7 +215,7 @@ export function MainTable({
                     </td>
                   ))}
                   {columns.length > 0 && (
-                    <td className="whitespace-nowrap px-4 py-3">
+                    <td className="whitespace-nowrap px-3 py-2 sm:px-4 sm:py-3">
                       <div className="flex items-center gap-2">
                         <UpdateRecordDialog
                           backendId={backendId}

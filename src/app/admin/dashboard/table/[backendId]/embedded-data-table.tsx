@@ -162,22 +162,22 @@ export function EmbeddedDataTable({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
-      <div className="flex shrink-0 items-center justify-between gap-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
         <form
           onSubmit={(event) => {
             event.preventDefault()
             setSearch(searchInput.trim())
             setPage(1)
           }}
-          className="flex items-center gap-1.5"
+          className="flex min-w-0 flex-1 items-center gap-1.5 sm:flex-none"
         >
-          <div className="relative">
+          <div className="relative min-w-0 flex-1 sm:flex-none">
             <input
               type="text"
               value={searchInput}
               onChange={(event) => setSearchInput(event.target.value)}
               placeholder="Search all fields…"
-              className="w-56 rounded-lg border border-admin-border bg-admin-surface py-1 pr-7 pl-2.5 text-sm text-admin-text placeholder:text-admin-muted focus:outline-none focus:ring-2 focus:ring-admin-primary"
+              className="w-full rounded-lg border sm:w-56 border-admin-border bg-admin-surface py-1 pr-7 pl-2.5 text-sm text-admin-text placeholder:text-admin-muted focus:outline-none focus:ring-2 focus:ring-admin-primary"
             />
             {searchInput && (
               <button
@@ -206,7 +206,48 @@ export function EmbeddedDataTable({
       </div>
 
       <div className="min-h-70 flex-1 overflow-auto rounded-xl border border-admin-border bg-admin-surface">
-        <table className="w-full text-left text-sm">
+        {/* Phones: one card per row (tap to pick); the table from "sm" up. */}
+        <ul className="divide-y divide-admin-border sm:hidden">
+          {rows.map((row, index) => {
+            const rowValue = referenceKey ? String(row[referenceKey] ?? "") : ""
+            const checked = checkedValues.has(rowValue)
+            return (
+              <li key={index} className={checked ? "bg-admin-primary-soft" : ""}>
+                <div className="flex items-start gap-3 px-3 py-2.5">
+                  {selection && (
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={!rowValue}
+                      onChange={() => toggleRow(rowValue)}
+                      aria-label="Pick this row"
+                      className="mt-1 size-4 shrink-0 accent-admin-primary"
+                    />
+                  )}
+                  <button
+                    type="button"
+                    disabled={!selection || !rowValue}
+                    onClick={() => selection && rowValue && toggleRow(rowValue)}
+                    className="grid min-w-0 flex-1 grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-left text-sm"
+                  >
+                    {renderedColumns.map((column) => (
+                      <span key={column} className="contents">
+                        <span className="text-xs text-admin-muted">{column}</span>
+                        <span className="truncate text-admin-text">{formatCellValue(fieldDataTypes[column], row[column])}</span>
+                      </span>
+                    ))}
+                  </button>
+                  {columns.length > 0 && (
+                    <div className="shrink-0">
+                      <UpdateRecordDialog backendId={backendId} row={row} onUpdated={refetchRows} />
+                    </div>
+                  )}
+                </div>
+              </li>
+            )
+          })}
+        </ul>
+        <table className="hidden w-full text-left text-sm sm:table">
           <thead className="bg-admin-surface-soft text-admin-muted">
             <tr>
               {selection && <th className="w-8 px-3 py-2" />}
@@ -284,9 +325,10 @@ export function EmbeddedDataTable({
         {!isPending && !error && rows.length === 0 && <p className="px-3 py-6 text-center text-admin-muted">No rows.</p>}
       </div>
 
-      <div className="flex shrink-0 items-center justify-between text-sm">
-        <div className="flex items-center gap-2 text-admin-muted">
-          <span>Rows per page:</span>
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 text-sm">
+        <div className="flex items-center gap-1 text-admin-muted sm:gap-2">
+          <span className="hidden sm:inline">Rows per page:</span>
+          <span className="sm:hidden">Rows:</span>
           {PAGE_SIZE_OPTIONS.map((size) => (
             <button
               key={size}
@@ -308,10 +350,11 @@ export function EmbeddedDataTable({
             onClick={() => setPage((p) => p - 1)}
             className="rounded px-2 py-1 text-admin-text hover:bg-admin-surface-soft disabled:opacity-40"
           >
-            {"← Previous"}
+            <span aria-hidden>←</span> <span className="hidden sm:inline">Previous</span>
           </button>
           <span className="text-admin-muted">
-            Page {page} of {totalPages} ({totalCount} total)
+            {page}/{totalPages}
+            <span className="hidden sm:inline"> ({totalCount} total)</span>
           </span>
           <button
             type="button"
@@ -319,7 +362,7 @@ export function EmbeddedDataTable({
             onClick={() => setPage((p) => p + 1)}
             className="rounded px-2 py-1 text-admin-text hover:bg-admin-surface-soft disabled:opacity-40"
           >
-            {"Next →"}
+            <span className="hidden sm:inline">Next</span> <span aria-hidden>→</span>
           </button>
         </div>
       </div>

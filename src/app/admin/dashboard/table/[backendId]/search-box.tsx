@@ -44,15 +44,15 @@ export function SearchBox() {
         event.preventDefault()
         runSearch(term)
       }}
-      className="flex items-center gap-2"
+      className="flex w-full items-center gap-2 sm:w-auto"
     >
-      <div className="relative">
+      <div className="relative min-w-0 flex-1 sm:flex-none">
         <input
           type="text"
           value={term}
           onChange={(event) => setTerm(event.target.value)}
           placeholder="Search all fields…"
-          className="w-64 rounded-lg border border-admin-border bg-admin-surface py-1.5 pr-7 pl-3 text-sm text-admin-text placeholder:text-admin-muted focus:outline-none focus:ring-2 focus:ring-admin-primary"
+          className="w-full rounded-lg sm:w-64 border border-admin-border bg-admin-surface py-1.5 pr-7 pl-3 text-sm text-admin-text placeholder:text-admin-muted focus:outline-none focus:ring-2 focus:ring-admin-primary"
         />
         {term && (
           <button

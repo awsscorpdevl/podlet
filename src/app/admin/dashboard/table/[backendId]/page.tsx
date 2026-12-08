@@ -29,9 +29,9 @@ const PAGE_SIZE_OPTIONS = [5, 10, 25, 50]
 // failed request).
 function PageMessage({ title, message }: { title: string; message: string }) {
   return (
-    <div className="min-h-svh bg-admin-bg p-6">
+    <div className="min-h-svh bg-admin-bg p-4 sm:p-6">
       <div className="mx-auto max-w-5xl">
-        <h1 className="mb-4 text-2xl font-bold text-admin-text">{title}</h1>
+        <h1 className="mb-4 text-xl sm:text-2xl font-bold text-admin-text">{title}</h1>
         <p className="rounded-xl border border-admin-border bg-admin-surface px-4 py-6 text-center text-admin-muted">
           {message}
         </p>
@@ -277,9 +277,9 @@ export async function ChunkTable({
   }
 
   return (
-    <div className="min-h-svh bg-admin-bg p-6">
+    <div className="min-h-svh bg-admin-bg p-4 sm:p-6">
       <div className="mx-auto max-w-5xl">
-        <h1 className="mb-4 text-2xl font-bold text-admin-text">{title ?? backendId}</h1>
+        <h1 className="mb-4 text-xl sm:text-2xl font-bold text-admin-text">{title ?? backendId}</h1>
         {tabField && tabValues?.length ? (
           <EnumTabs field={tabField} values={tabValues} active={filters[tabField]} />
         ) : null}
@@ -297,9 +297,10 @@ export async function ChunkTable({
           />
         </QueryProvider>
 
-        <div className="mt-4 flex items-center justify-between">
-          <div className="flex items-center gap-2 text-sm text-admin-muted">
-            <span>Rows per page:</span>
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-1 text-sm text-admin-muted sm:gap-2">
+            <span className="hidden sm:inline">Rows per page:</span>
+            <span className="sm:hidden">Rows:</span>
             {PAGE_SIZE_OPTIONS.map((size) => (
               <Link
                 key={size}
@@ -311,23 +312,24 @@ export async function ChunkTable({
             ))}
           </div>
 
-          <div className="flex items-center gap-2 text-sm">
+          <div className="flex items-center gap-1 text-sm sm:gap-2">
             {hasPreviousPage ? (
               <Link href={buildHref({ page: currentPage - 1 })} className="rounded px-2 py-1 text-admin-text hover:bg-admin-surface-soft">
-                {"← Previous"}
+                <span aria-hidden>←</span> <span className="hidden sm:inline">Previous</span>
               </Link>
             ) : (
-              <span className="rounded px-2 py-1 text-admin-muted">{"← Previous"}</span>
+              <span className="rounded px-2 py-1 text-admin-muted"><span aria-hidden>←</span> <span className="hidden sm:inline">Previous</span></span>
             )}
             <span className="text-admin-muted">
-              Page {currentPage} of {totalPages} ({totalCount} total)
+              {currentPage}/{totalPages}
+              <span className="hidden sm:inline"> ({totalCount} total)</span>
             </span>
             {hasNextPage ? (
               <Link href={buildHref({ page: currentPage + 1 })} className="rounded px-2 py-1 text-admin-text hover:bg-admin-surface-soft">
-                {"Next →"}
+                <span className="hidden sm:inline">Next</span> <span aria-hidden>→</span>
               </Link>
             ) : (
-              <span className="rounded px-2 py-1 text-admin-muted">{"Next →"}</span>
+              <span className="rounded px-2 py-1 text-admin-muted"><span className="hidden sm:inline">Next</span> <span aria-hidden>→</span></span>
             )}
           </div>
         </div>

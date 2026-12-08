@@ -55,10 +55,10 @@ function userLabel(user: { id: string; username: string | null; email: string | 
 
 export function ScopesManager() {
   return (
-    <div className="min-h-svh bg-admin-bg p-6">
+    <div className="min-h-svh bg-admin-bg p-4 sm:p-6">
       <div className="mx-auto flex max-w-5xl flex-col gap-6">
         <div>
-          <h1 className="text-2xl font-bold text-admin-text">Scopes</h1>
+          <h1 className="text-xl sm:text-2xl font-bold text-admin-text">Scopes</h1>
           <p className="text-sm text-admin-muted">
             A scope says which rows of a table (e.g. which classes) a user gets while acting as a role. Roles, and what
             each may do on each table, are created by the admin in orchestration&apos;s Access page.

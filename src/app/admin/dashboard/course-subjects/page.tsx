@@ -45,9 +45,9 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ f
   const current = active.length === 1 ? active[0] : null
 
   return (
-    <div className="min-h-svh bg-admin-bg p-6">
+    <div className="min-h-svh bg-admin-bg p-4 sm:p-6">
       <div className="mx-auto max-w-6xl">
-        <h1 className="mb-1 text-2xl font-bold text-admin-text">Course subjects</h1>
+        <h1 className="mb-1 text-xl sm:text-2xl font-bold text-admin-text">Course subjects</h1>
         <p className="mb-4 text-sm text-admin-muted">Which subjects each course teaches.</p>
         {sessions.length > 0 && <EnumTabs field={SESSION_FIELD} values={sessions} active={active} />}
         <QueryProvider>

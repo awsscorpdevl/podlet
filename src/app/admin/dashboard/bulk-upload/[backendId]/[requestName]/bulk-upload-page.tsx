@@ -27,10 +27,10 @@ export function BulkUploadPage({ backendId, requestName }: { backendId: string; 
   )
 
   return (
-    <div className="min-h-svh bg-admin-bg p-6">
+    <div className="min-h-svh bg-admin-bg p-4 sm:p-6">
       <div className="mx-auto flex max-w-4xl flex-col gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-admin-text">
+          <h1 className="text-xl sm:text-2xl font-bold text-admin-text">
             Bulk upload: <span className="font-mono">{backendId}</span> /{" "}
             <span className="font-mono">{requestName}</span>
           </h1>

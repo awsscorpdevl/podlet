@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import Link from "next/link"
+import { usePathname } from "next/navigation"
 import { GraduationCapIcon, LayoutDashboardIcon, TableIcon, UsersIcon } from "lucide-react"
 
 import { NavMain } from "@/components/nav-main"
@@ -16,6 +17,7 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarRail,
+  useSidebar,
 } from "@/components/ui/sidebar"
 
 // Hardcoded for now - orchestration-backend already has 11 real
@@ -55,6 +57,14 @@ export function AppSidebar({
   isOwner,
   ...props
 }: { email: string; isOwner: boolean } & React.ComponentProps<typeof Sidebar>) {
+  // On a phone the sidebar slides in over the page - close it once a link
+  // has taken you to another page.
+  const pathname = usePathname()
+  const { setOpenMobile } = useSidebar()
+  React.useEffect(() => {
+    setOpenMobile(false)
+  }, [pathname, setOpenMobile])
+
   return (
     <Sidebar collapsible="icon" {...props}>
       <SidebarHeader>

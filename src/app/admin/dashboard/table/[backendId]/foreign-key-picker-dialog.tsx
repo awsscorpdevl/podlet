@@ -2,6 +2,7 @@
 
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { EmbeddedDataTable } from "./embedded-data-table"
+import { FULL_SCREEN_ON_PHONE } from "@/components/mobile-dialog"
 
 // A "second window" onto another chunk's own table - opened from a FK
 // field in CreateRecordDialog. Full parity with the main table page
@@ -29,7 +30,7 @@ export function ForeignKeyPickerDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-4xl">
+      <DialogContent className={`flex max-h-[85vh] flex-col sm:max-w-4xl ${FULL_SCREEN_ON_PHONE}`}>
         <DialogHeader className="shrink-0">
           <DialogTitle>
             Select from <span className="font-mono">{backendId}</span>

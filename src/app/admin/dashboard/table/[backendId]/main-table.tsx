@@ -11,6 +11,7 @@ import { SearchBox } from "./search-box"
 import { CreateRecordDialog } from "./create-record-dialog"
 import { UpdateRecordDialog } from "./update-record-dialog"
 import { PromoteDialog, type PromoteConfig } from "./promote-dialog"
+import { AssigneesCell, type AssigneesConfig } from "./assignees-cell"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -58,6 +59,7 @@ export function MainTable({
   distinctQueryId,
   combined,
   promote,
+  assignees,
 }: {
   // A "Promote" button for the ticked rows (student class details): new
   // enrollments in a picked class - see PromoteDialog.
@@ -75,6 +77,9 @@ export function MainTable({
   // Create / Edit spanning several tables through joined queries (see
   // CombinedForms). Absent: this table's own create / update.
   combined?: CombinedForms
+  // A column of people assigned to the row (e.g. a course's class teachers),
+  // edited from a searchable user dropdown - see AssigneesCell.
+  assignees?: AssigneesConfig
 }) {
   const router = useRouter()
   const [confirmOpen, setConfirmOpen] = useState(false)
@@ -202,7 +207,11 @@ export function MainTable({
                   )}
                   {columns.map((column) => (
                     <td key={column} className="whitespace-nowrap px-4 py-3 text-admin-text">
-                      {formatCellValue(fieldDataTypes[column], row[column])}
+                      {assignees?.column === column ? (
+                        <AssigneesCell row={row} config={assignees} />
+                      ) : (
+                        formatCellValue(fieldDataTypes[column], row[column])
+                      )}
                     </td>
                   ))}
                   {columns.length > 0 && (

@@ -4,6 +4,7 @@ import { compileRawSql } from "@/lib/compiler/raw-sql-compiler"
 import { shapeOutput } from "@/lib/compiler/output-shaper"
 import type { FieldDefinition } from "@/lib/compiler/sql-fields"
 import { APP_USER_SETTING, resolveUserRole, runAsGroupRole } from "@/lib/rbac/as-group-role"
+import { guardProtectedTables } from "./protected-tables"
 import { resolveRequest } from "./request"
 import { QueryRequestError, type BackendQuery, type QueryField } from "./types"
 
@@ -44,6 +45,8 @@ export async function runQuery(query: BackendQuery, body: Record<string, unknown
     role = resolved.roleName
   }
 
+  // Sign-in tables stay out of the app (OTPs, reset tokens, password hashes).
+  guardProtectedTables(query, body)
   const values = await resolveRequest(query.request, body, role)
   const inputType = toCompilerFields(query.request)
   const execute = async (client: Pick<PoolClient, "query">) => {

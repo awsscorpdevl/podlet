@@ -1,4 +1,5 @@
 import { getPool } from "@/lib/db/pool"
+import { hiddenColumns, isBlockedTable } from "./protected-tables"
 
 // A table's columns, straight from the database (no stored metadata), and
 // which of them a caller may read - the database's own answer for their
@@ -17,9 +18,17 @@ export async function tableColumns(table: string): Promise<string[]> {
   return result.rows.map((row) => row.name)
 }
 
-/** The columns of `table` the role may SELECT (role null = the owner: all of them). */
+/**
+ * The columns of `table` the role may SELECT (role null = the owner: all of
+ * them) - never a protected table's hidden ones (e.g. User.passwordHash), and
+ * none of a blocked table (see protected-tables.ts). Every column field of a
+ * request (list, sort, filter, search, distinct values) is checked against it.
+ */
 export async function readableColumns(table: string, role: string | null): Promise<string[]> {
-  if (role === null) return tableColumns(table)
+  if (isBlockedTable(table)) return []
+  const hidden = hiddenColumns(table)
+  const visible = (columns: string[]) => columns.filter((column) => !hidden.includes(column))
+  if (role === null) return visible(await tableColumns(table))
   const result = await getPool().query<{ name: string }>(
     `SELECT a.attname::text AS name
        FROM pg_attribute a
@@ -29,5 +38,5 @@ export async function readableColumns(table: string, role: string | null): Promi
       ORDER BY a.attnum`,
     [table, role]
   )
-  return result.rows.map((row) => row.name)
+  return visible(result.rows.map((row) => row.name))
 }

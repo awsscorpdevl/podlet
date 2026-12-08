@@ -4,6 +4,7 @@ import { redirect } from "next/navigation"
 import { SESSION_COOKIE_NAME, SessionStoreUnavailableError, getSession } from "@/lib/auth/session"
 import { QueryProvider } from "./query-provider"
 import { MainTable, type CombinedForms } from "./main-table"
+import type { AssigneesConfig } from "./assignees-cell"
 import { buildClientConditions } from "./client-conditions"
 import { orderColumns, type ChunkMetadata } from "./chunk-metadata"
 import { queryUrl } from "@/lib/query/client"
@@ -100,6 +101,8 @@ export default async function BackendTablePage({
 export async function ChunkTable({
   backendId,
   requestName,
+  ownerRequestName,
+  assignees,
   title,
   hiddenColumns = [],
   columnOrder,
@@ -117,6 +120,10 @@ export async function ChunkTable({
   tabs?: { column: string; valuesFrom?: string }
   backendId: string
   requestName: string
+  // The owner gets this request instead (e.g. courses' "get-with-teachers",
+  // with a column only the owner sees), plus "assignees" for that column.
+  ownerRequestName?: string
+  assignees?: AssigneesConfig
   title?: string
   hiddenColumns?: string[]
   // Columns to show first, in this order (the rest follow orderColumns'
@@ -176,7 +183,9 @@ export async function ChunkTable({
   // its columns there, joined ones included; a plain table's query names
   // its table, so it's that table's columns. Its column dropdowns use the
   // query's own "<id>.distinct-values" when there is one.
-  const listQueryId = `${backendId}.${requestName}`
+  const isOwner = session.userAccountType === "owner"
+  const activeRequest = isOwner && ownerRequestName ? ownerRequestName : requestName
+  const listQueryId = `${backendId}.${activeRequest}`
   let listQuery: Awaited<ReturnType<typeof fetchQuery>>
   let ownDistinct: Awaited<ReturnType<typeof fetchQuery>>
   // The tabs' values: the column's enum values, read from the database.
@@ -184,7 +193,7 @@ export async function ChunkTable({
   try {
     ;[listQuery, ownDistinct] = await Promise.all([
       fetchQuery(listQueryId),
-      requestName === "get" ? Promise.resolve(null) : fetchQuery(`${listQueryId}.distinct-values`),
+      activeRequest === "get" ? Promise.resolve(null) : fetchQuery(`${listQueryId}.distinct-values`),
     ])
     if (tabs?.valuesFrom && tabs.valuesFrom !== backendId) {
       tabColumns = (
@@ -284,6 +293,7 @@ export async function ChunkTable({
             distinctQueryId={distinctQueryId}
             promote={promote}
             combined={combined}
+            assignees={isOwner && ownerRequestName ? assignees : undefined}
           />
         </QueryProvider>
 

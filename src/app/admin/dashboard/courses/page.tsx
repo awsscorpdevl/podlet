@@ -14,6 +14,21 @@ export default async function Page({
       requestName="get"
       title="Courses"
       tabs={{ column: "session" }}
+      // The owner also sees each course's class teachers (classteacher
+      // scopes on Courses) and changes them from a searchable user dropdown.
+      ownerRequestName="get-with-teachers"
+      assignees={{
+        column: "classTeachers",
+        idColumn: "id",
+        rowIdField: "courseId",
+        addQueryId: "courses.add-class-teacher",
+        removeQueryId: "courses.remove-class-teacher",
+        label: "Class teachers",
+        titleColumn: "className",
+      }}
+      // Only there for the search box.
+      hiddenColumns={["classTeacherNames"]}
+      columnOrder={["className", "code", "session", "classTeachers"]}
       searchParams={await searchParams}
     />
   )

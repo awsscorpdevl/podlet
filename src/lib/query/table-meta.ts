@@ -1,4 +1,5 @@
 import { getPool } from "@/lib/db/pool"
+import { createAllowed, hiddenColumns, isBlockedTable, readOnlyColumns } from "./protected-tables"
 import { readRolePrivileges, resolveUserRole } from "@/lib/rbac/as-group-role"
 import { fetchAllQueries } from "./definitions"
 import type { Caller } from "./run"
@@ -78,8 +79,17 @@ export async function describeTable(name: string, caller: Caller): Promise<Table
   if (!table) return null
   const alias = tableField?.alias ?? table
 
-  const columns = await readColumns(table)
+  // Sign-in tables: OTPs / reset tokens don't exist here, User loses its
+  // hidden columns (see protected-tables.ts).
+  if (isBlockedTable(table)) return null
+  const hidden = hiddenColumns(table)
+  const columns = (await readColumns(table)).filter((column) => !hidden.includes(column.column))
   if (columns.length === 0) return null
+  const readOnly = readOnlyColumns(table)
+  for (const column of columns) {
+    if (readOnly.includes(column.column)) column.ignoreInUpdate = true
+    if (!createAllowed(table)) column.ignoreInCreate = true
+  }
 
   const byOp = new Map(queries.map((query) => [query.id.slice(name.length + 1), query]))
   const createFields = clientFieldNames(byOp.get("create"))
@@ -91,7 +101,7 @@ export async function describeTable(name: string, caller: Caller): Promise<Table
     const createDefault = createRequest[column.column]?.default
     if (createDefault !== undefined) column.defaultValue = String(createDefault)
     if (createFields && !createFields.has(column.column)) column.ignoreInCreate = true
-    if (!updateFields || !updateFields.has(column.column)) column.ignoreInUpdate = true
+    if (!updateFields || !updateFields.has(column.column) || readOnly.includes(column.column)) column.ignoreInUpdate = true
   }
 
   // What the caller's role may do on this table (the owner: everything).
@@ -104,17 +114,17 @@ export async function describeTable(name: string, caller: Caller): Promise<Table
   }
   const permissions = caller.isOwner
     ? {
-        canCreate: true,
+        canCreate: createAllowed(table),
         canDelete: true,
-        fields: columnNames.map((field) => ({ field, canRead: true, canUpdate: true })),
+        fields: columnNames.map((field) => ({ field, canRead: true, canUpdate: !readOnly.includes(field) })),
       }
     : {
-        canCreate: privileges?.canCreate ?? false,
+        canCreate: createAllowed(table) && (privileges?.canCreate ?? false),
         canDelete: privileges?.canDelete ?? false,
         fields: columnNames.map((field) => ({
           field,
           canRead: privileges?.columns[field]?.canRead ?? false,
-          canUpdate: privileges?.columns[field]?.canUpdate ?? false,
+          canUpdate: !readOnly.includes(field) && (privileges?.columns[field]?.canUpdate ?? false),
         })),
       }
 

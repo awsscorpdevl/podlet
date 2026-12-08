@@ -25,6 +25,13 @@ export interface QueryField {
   default?: string | number | boolean
   /** INTEGER: the largest value accepted (bigger ones are capped). */
   max?: number
+  /**
+   * TEXT: the whole value must match this regular expression (e.g. "\d{10}"
+   * for a 10-digit mobile number) - checked whenever a value is sent, not
+   * when it's left out. patternMessage is what the user is told otherwise.
+   */
+  pattern?: string
+  patternMessage?: string
   /** FIELD_LIST / FIELD / SORTING_LIST: the table, and its alias in the SQL. */
   table?: string
   alias?: string

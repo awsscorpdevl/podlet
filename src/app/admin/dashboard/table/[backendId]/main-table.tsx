@@ -9,7 +9,6 @@ import { useDeleteSelection } from "./use-delete-selection"
 import { UniqueFieldDropdown } from "./unique-field-dropdown"
 import { SearchBox } from "./search-box"
 import { CreateRecordDialog } from "./create-record-dialog"
-import { BulkCreateDialog } from "./bulk-create-dialog"
 import { UpdateRecordDialog } from "./update-record-dialog"
 import { PromoteDialog, type PromoteConfig } from "./promote-dialog"
 import { Button } from "@/components/ui/button"
@@ -37,6 +36,19 @@ import {
 // requests need (qualifyField) - passed in from page.tsx, which already
 // has it, so the headers work on first render without waiting for the
 // client-side metadata fetch.
+// One Create and one Edit over several tables, instead of a separate form
+// per table - e.g. on Enrollments, the student's fields and the course in
+// one form, written by one joined query. "alsoFrom" are the other tables;
+// the queries create / update all of them (see fetchFormMetadata).
+export interface CombinedForms {
+  alsoFrom: string[]
+  createQueryId: string
+  updateQueryId: string
+  // Headings for the two dialogs, e.g. "New student enrollment".
+  createTitle?: string
+  updateTitle?: string
+}
+
 export function MainTable({
   backendId,
   alias,
@@ -44,7 +56,7 @@ export function MainTable({
   rows,
   ownColumns,
   distinctQueryId,
-  relatedUpdate,
+  combined,
   promote,
 }: {
   // A "Promote" button for the ticked rows (student class details): new
@@ -60,12 +72,9 @@ export function MainTable({
   // The query the column dropdowns list values with - "<table>.distinct-
   // values" by default, or a joined query's own (it covers joined columns).
   distinctQueryId?: string
-  // An extra Edit button per row that updates a RELATED chunk's record
-  // through that chunk's own "update" - e.g. on student-class details,
-  // "Edit student" runs students' update for the row's "studentId". The
-  // row is handed over with "idColumn"'s value as the related record's
-  // "id"; its other keys already match that chunk's column names.
-  relatedUpdate?: { backendId: string; idColumn: string; label: string }
+  // Create / Edit spanning several tables through joined queries (see
+  // CombinedForms). Absent: this table's own create / update.
+  combined?: CombinedForms
 }) {
   const router = useRouter()
   const [confirmOpen, setConfirmOpen] = useState(false)
@@ -74,13 +83,14 @@ export function MainTable({
     queryKey: ["chunk-meta", backendId],
     queryFn: () => fetchChunkMetadata(backendId),
   })
-  // A related chunk's columns (e.g. students' "dateOfBirth" joined into
-  // student-class details) get their types from that chunk, so dates are
-  // formatted there too; this chunk's own columns win on a shared name.
+  // A joined table's columns (e.g. students' "dateOfBirth" on Enrollments)
+  // get their types from that table, so dates are formatted there too;
+  // this table's own columns win on a shared name.
+  const relatedBackendId = combined?.alsoFrom[0]
   const { data: relatedMetadata } = useQuery({
-    queryKey: ["chunk-meta", relatedUpdate?.backendId],
-    queryFn: () => fetchChunkMetadata(relatedUpdate!.backendId),
-    enabled: Boolean(relatedUpdate),
+    queryKey: ["chunk-meta", relatedBackendId],
+    queryFn: () => fetchChunkMetadata(relatedBackendId!),
+    enabled: Boolean(relatedBackendId),
   })
   const fieldDataTypes = { ...buildFieldDataTypes(relatedMetadata), ...buildFieldDataTypes(metadata) }
 
@@ -130,8 +140,14 @@ export function MainTable({
               {`Delete${checkedValues.size > 0 ? ` (${checkedValues.size})` : ""}`}
             </Button>
           )}
-          <BulkCreateDialog backendId={backendId} />
-          <CreateRecordDialog backendId={backendId} />
+          {/* The bulk (Excel) upload stays available as a feature (bulk-create
+              queries, BulkCreateDialog), just not as a button here. */}
+          <CreateRecordDialog
+            backendId={backendId}
+            alsoFrom={combined?.alsoFrom}
+            queryId={combined?.createQueryId}
+            title={combined?.createTitle}
+          />
         </div>
       </div>
 
@@ -192,14 +208,13 @@ export function MainTable({
                   {columns.length > 0 && (
                     <td className="whitespace-nowrap px-4 py-3">
                       <div className="flex items-center gap-2">
-                        <UpdateRecordDialog backendId={backendId} row={row} />
-                        {relatedUpdate && row[relatedUpdate.idColumn] != null && (
-                          <UpdateRecordDialog
-                            backendId={relatedUpdate.backendId}
-                            row={{ ...row, id: row[relatedUpdate.idColumn] }}
-                            label={relatedUpdate.label}
-                          />
-                        )}
+                        <UpdateRecordDialog
+                          backendId={backendId}
+                          row={row}
+                          alsoFrom={combined?.alsoFrom}
+                          queryId={combined?.updateQueryId}
+                          title={combined?.updateTitle}
+                        />
                       </div>
                     </td>
                   )}

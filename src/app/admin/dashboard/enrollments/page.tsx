@@ -3,7 +3,8 @@ import { ChunkTable } from "../table/[backendId]/page"
 // Tables -> Enrollments: every enrollment (a student in a course) with the
 // student's and the course's details joined in - enrollments'
 // "get-with-details" request - plus search, filters, sort, pages,
-// create/update/delete, a tab per session and "Promote". For a member it
+// one Create and one Edit for the student and course together, delete,
+// a tab per session and "Promote". For a member it
 // runs inside their group role, so without read permission on Students /
 // Courses the whole request is refused and that's what the page shows.
 export default async function Page({
@@ -38,8 +39,15 @@ export default async function Page({
         "adhaarCardId",
         "mobileNumber",
       ]}
-      // Edits the row's student through the students table's own "update".
-      relatedUpdate={{ backendId: "students", idColumn: "studentId", label: "Edit student" }}
+      // One Create and one Edit for the student and their course together
+      // (joined queries), not a separate form per table.
+      combined={{
+        alsoFrom: ["students"],
+        createQueryId: "enrollments.create-with-details",
+        updateQueryId: "enrollments.update-with-details",
+        createTitle: "New student enrollment",
+        updateTitle: "Edit student enrollment",
+      }}
       searchParams={await searchParams}
     />
   )

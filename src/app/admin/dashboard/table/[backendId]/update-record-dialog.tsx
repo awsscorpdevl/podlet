@@ -14,9 +14,16 @@ import {
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
-import { fetchChunkMetadata, orderColumns, type ChunkColumnMetadata } from "./chunk-metadata"
+import {
+  checkFieldRules,
+  fetchFieldRules,
+  fetchFormMetadata,
+  orderColumns,
+  type ChunkColumnMetadata,
+} from "./chunk-metadata"
 import { callQuery } from "@/lib/query/client"
 import { ForeignKeyPickerDialog } from "./foreign-key-picker-dialog"
+import { ForeignKeyLabel } from "./foreign-key-label"
 
 // "Edit" button on a row -> a dialog with one field per column this
 // user can READ, prefilled from that row's own current values (same
@@ -28,17 +35,30 @@ import { ForeignKeyPickerDialog } from "./foreign-key-picker-dialog"
 // create, unless it isn't updatable, in which case its own picker
 // button is disabled too. The row's own id (primary key) isn't shown - it
 // can't be changed, and only says which row the update is for.
+//
+// alsoFrom / queryId: one form over several tables, sent to one query that
+// updates them all - e.g. on Enrollments, the course plus the student's
+// details, to enrollments.update-with-details (see fetchFormMetadata). The
+// row is the main table's (its id says which row), and its other keys
+// already carry the joined tables' values under their column names.
 export function UpdateRecordDialog({
   backendId,
   row,
   onUpdated,
   label = "Edit",
+  alsoFrom = [],
+  queryId,
+  title,
 }: {
   backendId: string
   row: Record<string, unknown>
   onUpdated?: () => void
-  // The button's text, e.g. "Edit student" for a related chunk's update.
+  // The button's text.
   label?: string
+  alsoFrom?: string[]
+  queryId?: string
+  // The dialog's heading (default: "Update <table>").
+  title?: string
 }) {
   const router = useRouter()
   const [open, setOpen] = useState(false)
@@ -46,10 +66,27 @@ export function UpdateRecordDialog({
   const [fkField, setFkField] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
+  // A field's format error goes away as soon as it's edited.
+  function clearFieldError(name: string) {
+    setFieldErrors((current) => {
+      if (!(name in current)) return current
+      const next = { ...current }
+      delete next[name]
+      return next
+    })
+  }
 
   const { data: metadata } = useQuery({
-    queryKey: ["chunk-meta", backendId],
-    queryFn: () => fetchChunkMetadata(backendId),
+    queryKey: ["form-meta", backendId, ...alsoFrom],
+    queryFn: () => fetchFormMetadata(backendId, alsoFrom),
+  })
+  // The query's format rules (e.g. 10-digit mobile number), checked on Save for the fields being changed.
+  const updateQueryId = queryId ?? `${backendId}.update`
+  const { data: rules } = useQuery({
+    queryKey: ["field-rules", updateQueryId],
+    queryFn: () => fetchFieldRules(updateQueryId),
+    enabled: open,
   })
 
   // A date/timestamp column's real value round-trips through
@@ -126,6 +163,7 @@ export function UpdateRecordDialog({
       }
       setValues(seeded)
       setError(null)
+      setFieldErrors({})
       setFkField(null)
     }
   }
@@ -154,8 +192,14 @@ export function UpdateRecordDialog({
       }
 
       const fields = Object.fromEntries(changedColumns.map((column) => [column.column, values[column.column] ?? ""]))
+      const problems = checkFieldRules(rules ?? {}, fields)
+      setFieldErrors(problems)
+      if (Object.keys(problems).length > 0) {
+        setError("Please fix the highlighted fields.")
+        return
+      }
 
-      await callQuery(`${backendId}.update`, { ...fields, id: rowId })
+      await callQuery(updateQueryId, { ...fields, id: rowId })
       setOpen(false)
       router.refresh()
       onUpdated?.()
@@ -186,7 +230,11 @@ export function UpdateRecordDialog({
         <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-md">
           <DialogHeader className="shrink-0">
             <DialogTitle>
-              Update <span className="font-mono">{backendId}</span>
+              {title ?? (
+                <>
+                  Update <span className="font-mono">{backendId}</span>
+                </>
+              )}
             </DialogTitle>
           </DialogHeader>
 
@@ -204,13 +252,24 @@ export function UpdateRecordDialog({
                         onClick={() => setFkField(column.column)}
                         className="rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-left text-sm text-admin-text hover:enabled:bg-admin-surface-soft disabled:cursor-not-allowed disabled:opacity-50"
                       >
-                        {values[column.column] || `Select from ${column.backendChunkReference}…`}
+                        {values[column.column] ? (
+                        <ForeignKeyLabel
+                          backendId={column.backendChunkReference}
+                          field={column.backendChunkReferenceField ?? "id"}
+                          value={values[column.column]}
+                        />
+                      ) : (
+                        `Select from ${column.backendChunkReference}…`
+                      )}
                       </button>
                     ) : column.enumValues ? (
                       <select
                         disabled={!editable}
                         value={values[column.column] ?? ""}
-                        onChange={(event) => setValues((v) => ({ ...v, [column.column]: event.target.value }))}
+                        onChange={(event) => {
+                          setValues((v) => ({ ...v, [column.column]: event.target.value }))
+                          clearFieldError(column.column)
+                        }}
                         className="rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-sm text-admin-text focus:outline-none focus:ring-2 focus:ring-admin-primary disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         {/* Only while the row has no value yet - an enum can't be set back to blank text. */}
@@ -234,7 +293,10 @@ export function UpdateRecordDialog({
                         type="date"
                         disabled={!editable}
                         value={values[column.column] ?? ""}
-                        onChange={(event) => setValues((v) => ({ ...v, [column.column]: event.target.value }))}
+                        onChange={(event) => {
+                          setValues((v) => ({ ...v, [column.column]: event.target.value }))
+                          clearFieldError(column.column)
+                        }}
                         className="rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-sm text-admin-text focus:outline-none focus:ring-2 focus:ring-admin-primary disabled:cursor-not-allowed disabled:opacity-50"
                       />
                     ) : column.dataType === "time without time zone" || column.dataType === "time with time zone" ? (
@@ -246,7 +308,10 @@ export function UpdateRecordDialog({
                         step="1"
                         disabled={!editable}
                         value={values[column.column] ?? ""}
-                        onChange={(event) => setValues((v) => ({ ...v, [column.column]: event.target.value }))}
+                        onChange={(event) => {
+                          setValues((v) => ({ ...v, [column.column]: event.target.value }))
+                          clearFieldError(column.column)
+                        }}
                         className="rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-sm text-admin-text focus:outline-none focus:ring-2 focus:ring-admin-primary disabled:cursor-not-allowed disabled:opacity-50"
                       />
                     ) : column.dataType === "timestamp without time zone" || column.dataType === "timestamp with time zone" ? (
@@ -255,7 +320,10 @@ export function UpdateRecordDialog({
                         step="1"
                         disabled={!editable}
                         value={values[column.column] ?? ""}
-                        onChange={(event) => setValues((v) => ({ ...v, [column.column]: event.target.value }))}
+                        onChange={(event) => {
+                          setValues((v) => ({ ...v, [column.column]: event.target.value }))
+                          clearFieldError(column.column)
+                        }}
                         className="rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-sm text-admin-text focus:outline-none focus:ring-2 focus:ring-admin-primary disabled:cursor-not-allowed disabled:opacity-50"
                       />
                     ) : (
@@ -265,9 +333,15 @@ export function UpdateRecordDialog({
                         type="text"
                         disabled={!editable}
                         value={values[column.column] ?? ""}
-                        onChange={(event) => setValues((v) => ({ ...v, [column.column]: event.target.value }))}
+                        onChange={(event) => {
+                          setValues((v) => ({ ...v, [column.column]: event.target.value }))
+                          clearFieldError(column.column)
+                        }}
                         className="rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-sm text-admin-text focus:outline-none focus:ring-2 focus:ring-admin-primary disabled:cursor-not-allowed disabled:opacity-50"
                       />
+                    )}
+                    {fieldErrors[column.column] && (
+                      <span className="text-xs text-destructive">{fieldErrors[column.column]}</span>
                     )}
                   </div>
                 )

@@ -163,3 +163,81 @@ export async function fetchChunkMetadata(backendId: string): Promise<ChunkMetada
     queries: body.queries,
   }
 }
+
+// One form over several tables - e.g. an enrollment together with its
+// student. "backendId" is the main table (its primary key says which row
+// an update is for); each of "alsoFrom" adds its columns, except its own
+// primary key and any name the form already has (createdAt...). The main
+// table's foreign keys to those tables are left out - the joined query
+// fills them in itself (enrollments.studentId: the new / same student).
+// Each field keeps its own table's permissions; creating needs every one
+// of the tables' canCreate. Pairs with a query that writes all of them in
+// one go (e.g. enrollments.create-with-details / update-with-details).
+export async function fetchFormMetadata(backendId: string, alsoFrom: string[] = []): Promise<ChunkMetadata | null> {
+  const main = await fetchChunkMetadata(backendId)
+  if (!main || alsoFrom.length === 0) return main
+  const extras = (await Promise.all(alsoFrom.map((id) => fetchChunkMetadata(id)))).filter(
+    (meta): meta is ChunkMetadata => meta !== null
+  )
+
+  const columns = main.columns.filter(
+    (column) => !(column.keyType === "foreign" && column.backendChunkReference && alsoFrom.includes(column.backendChunkReference))
+  )
+  const fields = (main.permissions?.fields ?? []).filter((field) => columns.some((column) => column.column === field.field))
+  for (const extra of extras) {
+    for (const column of extra.columns) {
+      if (column.keyType === "primary" || columns.some((existing) => existing.column === column.column)) continue
+      columns.push(column)
+      const permission = extra.permissions?.fields.find((field) => field.field === column.column)
+      if (permission) fields.push(permission)
+    }
+  }
+
+  const all = [main, ...extras]
+  return {
+    ...main,
+    columns,
+    permissions: main.permissions && {
+      canCreate: all.every((meta) => meta.permissions?.canCreate !== false),
+      canDelete: main.permissions.canDelete,
+      fields,
+    },
+  }
+}
+
+// A query's format rules for its text fields (QueryField.pattern) - e.g. a
+// mobile number's 10 digits - read from GET /api/q/<id>, so a form can warn
+// before sending. The server checks the same rules anyway.
+export interface FieldRule {
+  pattern: string
+  patternMessage?: string
+}
+
+export async function fetchFieldRules(queryId: string): Promise<Record<string, FieldRule>> {
+  const res = await fetch(`/api/q/${encodeURIComponent(queryId)}`)
+  if (!res.ok) return {}
+  const body = (await res.json()) as { request?: Record<string, { pattern?: string; patternMessage?: string }> }
+  return Object.fromEntries(
+    Object.entries(body.request ?? {})
+      .filter(([, field]) => field.pattern)
+      .map(([key, field]) => [key, { pattern: field.pattern!, patternMessage: field.patternMessage }])
+  )
+}
+
+// What's wrong with each value that breaks its field's rule (blank values
+// are left to "required").
+export function checkFieldRules(rules: Record<string, FieldRule>, values: Record<string, string>): Record<string, string> {
+  const problems: Record<string, string> = {}
+  for (const [field, rule] of Object.entries(rules)) {
+    const value = values[field]
+    if (value === undefined || value === "") continue
+    let ok = true
+    try {
+      ok = new RegExp(`^(?:${rule.pattern})$`).test(value)
+    } catch {
+      continue
+    }
+    if (!ok) problems[field] = rule.patternMessage ?? `${field} isn't in the expected format.`
+  }
+  return problems
+}

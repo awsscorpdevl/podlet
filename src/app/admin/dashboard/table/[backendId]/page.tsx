@@ -3,7 +3,7 @@ import { headers, cookies } from "next/headers"
 import { redirect } from "next/navigation"
 import { SESSION_COOKIE_NAME, SessionStoreUnavailableError, getSession } from "@/lib/auth/session"
 import { QueryProvider } from "./query-provider"
-import { MainTable } from "./main-table"
+import { MainTable, type CombinedForms } from "./main-table"
 import { buildClientConditions } from "./client-conditions"
 import { orderColumns, type ChunkMetadata } from "./chunk-metadata"
 import { queryUrl } from "@/lib/query/client"
@@ -103,7 +103,7 @@ export async function ChunkTable({
   title,
   hiddenColumns = [],
   columnOrder,
-  relatedUpdate,
+  combined,
   tabs,
   promote,
   searchParams,
@@ -122,8 +122,8 @@ export async function ChunkTable({
   // Columns to show first, in this order (the rest follow orderColumns'
   // default: names first, timestamps last). Ids are never shown.
   columnOrder?: string[]
-  // See MainTable's own relatedUpdate.
-  relatedUpdate?: { backendId: string; idColumn: string; label: string }
+  // See MainTable's own combined.
+  combined?: CombinedForms
   searchParams: TableSearchParams
 }) {
   const { sort, limit, page, filter, search } = searchParams
@@ -283,7 +283,7 @@ export async function ChunkTable({
             ownColumns={filterColumns}
             distinctQueryId={distinctQueryId}
             promote={promote}
-            relatedUpdate={relatedUpdate}
+            combined={combined}
           />
         </QueryProvider>
 

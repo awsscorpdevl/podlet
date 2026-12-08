@@ -51,6 +51,7 @@ function describeField(field: QueryField): Record<string, unknown> {
     ...(field.required ? { required: true } : {}),
     ...(field.default !== undefined ? { default: field.default } : {}),
     ...(field.max !== undefined ? { max: field.max } : {}),
+    ...(field.pattern ? { pattern: field.pattern, patternMessage: field.patternMessage } : {}),
     ...(field.table ? { table: field.table } : {}),
     ...(field.itemFields
       ? {

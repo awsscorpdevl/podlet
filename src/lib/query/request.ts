@@ -72,10 +72,15 @@ async function resolveField(
   }
 
   switch (field.type) {
-    case "TEXT":
-      if (typeof raw === "string") return raw
-      if (typeof raw === "number" || typeof raw === "boolean") return String(raw)
-      throw new QueryRequestError(`"${key}" must be text.`)
+    case "TEXT": {
+      if (typeof raw !== "string" && typeof raw !== "number" && typeof raw !== "boolean") {
+        throw new QueryRequestError(`"${key}" must be text.`)
+      }
+      const text = String(raw)
+      const problem = patternProblem(key, field, text)
+      if (problem) throw new QueryRequestError(problem)
+      return text
+    }
 
     case "INTEGER": {
       const n = typeof raw === "string" && raw.trim() !== "" ? Number(raw) : raw
@@ -185,6 +190,19 @@ function parseSort(entry: unknown, alias: string): { column: string; direction: 
   return column && (dir === "asc" || dir === "desc") ? { column, direction: dir } : null
 }
 
+// A TEXT field's "pattern": the whole value must match it (anchored, so
+// "\d{10}" means exactly 10 digits). Returns what's wrong, or null.
+function patternProblem(key: string, field: QueryField, value: string): string | null {
+  if (!field.pattern || value === "") return null
+  let regex: RegExp
+  try {
+    regex = new RegExp(`^(?:${field.pattern})$`)
+  } catch {
+    return `"${key}" has an invalid pattern in its query - ask the admin to fix it.`
+  }
+  return regex.test(value) ? null : (field.patternMessage ?? `"${key}" isn't in the expected format.`)
+}
+
 // Many rows (bulk create): each row keeps only the listed fields, every
 // problem in every row is collected, and the rows are capped.
 function resolveRows(key: string, field: QueryField, raw: unknown) {
@@ -219,7 +237,13 @@ function resolveRows(key: string, field: QueryField, raw: unknown) {
         if (itemField.required) rowErrors.push({ row: index, field: itemKey, error: "required" })
         continue
       }
-      cleaned[itemKey] = String(value)
+      const text = String(value)
+      const problem = patternProblem(itemKey, itemField, text)
+      if (problem) {
+        rowErrors.push({ row: index, field: itemKey, error: problem })
+        continue
+      }
+      cleaned[itemKey] = text
     }
     return cleaned
   })

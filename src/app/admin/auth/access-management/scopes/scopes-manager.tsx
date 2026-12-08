@@ -2,7 +2,7 @@
 
 import { useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { Plus, X } from "lucide-react"
+import { Save, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { RowPicker } from "./row-picker"
 
@@ -95,6 +95,48 @@ function ScopesSection() {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null)
 
+  // The picker edits this user's scope in this role: their rows start
+  // ticked, unticking one removes it on Save. Re-seeded whenever the table,
+  // role or user changes (once the scopes have loaded).
+  const existingIds = (role && userId && scopes?.find((s) => s.role === role && s.userId === userId)?.ids) || []
+  const seedKey = scopes && role && userId ? `${rootTable}|${role}|${userId}` : ""
+  const [seededFor, setSeededFor] = useState("")
+  if (seedKey !== seededFor) {
+    setSeededFor(seedKey)
+    setPicked(seedKey ? existingIds.map((id) => ({ id, label: null })) : [])
+  }
+  const pickedIds = new Set(picked.map((row) => row.id))
+  const toAdd = picked.filter((row) => !existingIds.includes(row.id)).map((row) => row.id)
+  const toRemove = existingIds.filter((id) => !pickedIds.has(id))
+
+  // Adds the newly ticked rows and removes the unticked ones, in one go.
+  async function saveScope() {
+    setBusy(true)
+    setMessage(null)
+    try {
+      const body = { role, userId, rootTable }
+      if (toAdd.length > 0) await api("/api/rbac/scopes", { method: "POST", body: JSON.stringify({ ...body, ids: toAdd }) })
+      if (toRemove.length > 0) {
+        await api("/api/rbac/scopes/remove", { method: "POST", body: JSON.stringify({ ...body, ids: toRemove }) })
+      }
+      const parts = [
+        toAdd.length > 0 ? `added ${toAdd.length}` : "",
+        toRemove.length > 0 ? `removed ${toRemove.length}` : "",
+      ].filter(Boolean)
+      setMessage({
+        ok: true,
+        text: `${userId} as ${role}: ${parts.join(", ")} - now ${picked.length} ${rootTable} row(s).`,
+      })
+      // Once the saved scope has been read back, the picker re-seeds from it.
+      await queryClient.invalidateQueries({ queryKey: ["rbac-scopes"] })
+      setSeededFor("")
+    } catch (err) {
+      setMessage({ ok: false, text: err instanceof Error ? err.message : "Request failed" })
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function change(path: "/api/rbac/scopes" | "/api/rbac/scopes/remove", body: object, done: string) {
     setBusy(true)
     setMessage(null)
@@ -102,6 +144,8 @@ function ScopesSection() {
       await api(path, { method: "POST", body: JSON.stringify(body) })
       setMessage({ ok: true, text: done })
       await queryClient.invalidateQueries({ queryKey: ["rbac-scopes"] })
+      // A row removed in the table above leaves the picker too.
+      setSeededFor("")
     } catch (err) {
       setMessage({ ok: false, text: err instanceof Error ? err.message : "Request failed" })
     } finally {
@@ -214,7 +258,9 @@ function ScopesSection() {
               </div>
 
               <div className="flex flex-col gap-2 rounded-lg border border-admin-border px-3 py-3">
-                <span className="text-xs font-medium text-admin-muted">Give a user rows of {rootTable}</span>
+                <span className="text-xs font-medium text-admin-muted">
+                  A user&apos;s rows of {rootTable} in a role - pick both, then tick or untick rows
+                </span>
                 <div className="flex flex-wrap items-center gap-2">
                   <select value={role} onChange={(event) => setRole(event.target.value)} aria-label="Role" className={`${inputClass} font-mono`}>
                     <option value="">Role…</option>
@@ -240,22 +286,29 @@ function ScopesSection() {
                 </div>
                 {/* Keyed by table so its search and page start fresh per table. */}
                 <RowPicker key={rootTable} rootTable={rootTable} value={picked} onChange={setPicked} />
-                <div>
+                <div className="flex flex-wrap items-center gap-3">
                   <Button
                     size="sm"
-                    disabled={busy || !role || !userId || picked.length === 0}
-                    onClick={async () => {
-                      await change(
-                        "/api/rbac/scopes",
-                        { role, userId, rootTable, ids: picked.map((row) => row.id) },
-                        `${userId} as ${role} can now see ${picked.length} ${rootTable} row(s).`
-                      )
-                      setPicked([])
-                    }}
+                    disabled={busy || !role || !userId || (toAdd.length === 0 && toRemove.length === 0)}
+                    onClick={saveScope}
                   >
-                    <Plus aria-hidden className="size-3.5" />
-                    Add {picked.length > 0 ? `${picked.length} row${picked.length === 1 ? "" : "s"}` : "rows"}
+                    <Save aria-hidden className="size-3.5" />
+                    Save scope
                   </Button>
+                  {role && userId && (
+                    <span className="text-xs text-admin-muted">
+                      {toAdd.length === 0 && toRemove.length === 0
+                        ? existingIds.length > 0
+                          ? `No changes - ${existingIds.length} row(s) assigned.`
+                          : "Nothing assigned yet - tick rows to add."
+                        : [
+                            toAdd.length > 0 ? `+${toAdd.length} to add` : "",
+                            toRemove.length > 0 ? `\u2212${toRemove.length} to remove` : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" \u00b7 ")}
+                    </span>
+                  )}
                 </div>
               </div>
             </>

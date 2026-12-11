@@ -3,7 +3,7 @@
 import { useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { useRouter } from "next/navigation"
-import { Plus } from "lucide-react"
+import { ArrowLeft, Plus } from "lucide-react"
 import {
   Dialog,
   DialogContent,
@@ -14,10 +14,20 @@ import {
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
-import { checkFieldRules, fetchFieldRules, fetchFormMetadata, orderColumns } from "./chunk-metadata"
+import { FULL_SCREEN_ON_PHONE } from "@/components/mobile-dialog"
+import {
+  checkFieldRules,
+  fetchFieldRules,
+  fetchFormMetadata,
+  orderColumns,
+  type ChunkColumnMetadata,
+} from "./chunk-metadata"
 import { callQuery } from "@/lib/query/client"
 import { ForeignKeyPickerDialog } from "./foreign-key-picker-dialog"
 import { ForeignKeyLabel } from "./foreign-key-label"
+import { ExistingRowPicker, type PickExistingConfig } from "./existing-row-picker"
+
+export type { PickExistingConfig } from "./existing-row-picker"
 
 // "Create" button -> a dialog with one field per column in this
 // chunk's own declared metadata. A foreign key column doesn't get a
@@ -28,12 +38,18 @@ import { ForeignKeyLabel } from "./foreign-key-label"
 // alsoFrom / queryId: one form over several tables, sent to one query
 // that creates them all - e.g. on Enrollments, the student's fields plus
 // the course, to enrollments.create-with-details (see fetchFormMetadata).
+// pickExisting: the dialog opens on ExistingRowPicker - pick the class,
+// then add existing rows of the other table (e.g. students) to it one tap
+// each. "New …" there opens the full alsoFrom form, class filled in.
+type Step = "pick" | "new"
+
 export function CreateRecordDialog({
   backendId,
   onCreated,
   alsoFrom = [],
   queryId,
   title,
+  pickExisting,
 }: {
   backendId: string
   onCreated?: () => void
@@ -41,9 +57,13 @@ export function CreateRecordDialog({
   queryId?: string
   // The dialog's heading, e.g. "New student enrollment" (default: the table).
   title?: string
+  pickExisting?: PickExistingConfig
 }) {
   const router = useRouter()
   const [open, setOpen] = useState(false)
+  const [step, setStep] = useState<Step>(pickExisting ? "pick" : "new")
+  // The class picked in ExistingRowPicker, kept for "New …".
+  const [parentId, setParentId] = useState("")
   const [values, setValues] = useState<Record<string, string>>({})
   const [fkField, setFkField] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -66,28 +86,40 @@ export function CreateRecordDialog({
     queryKey: ["form-meta", backendId, ...alsoFrom],
     queryFn: () => fetchFormMetadata(backendId, alsoFrom),
   })
+
   // The query's format rules (e.g. 10-digit mobile number), checked on Save.
   const createQueryId = queryId ?? `${backendId}.create`
   const { data: rules } = useQuery({
     queryKey: ["field-rules", createQueryId],
     queryFn: () => fetchFieldRules(createQueryId),
-    enabled: open,
+    enabled: open && step !== "pick",
   })
+
+  // Columns with a default start with it filled in.
+  function defaultsOf(columns: ChunkColumnMetadata[] | undefined) {
+    return Object.fromEntries(
+      (columns ?? [])
+        .filter((column) => column.defaultValue !== undefined)
+        .map((column) => [column.column, column.defaultValue as string])
+    )
+  }
+
+  function goTo(next: Step, parent = "") {
+    setStep(next)
+    setValues({
+      ...defaultsOf(metadata?.columns),
+      ...(parent && pickExisting ? { [pickExisting.parentField]: parent } : {}),
+    })
+    setError(null)
+    setFieldErrors({})
+    setFkField(null)
+  }
 
   function handleOpenChange(next: boolean) {
     setOpen(next)
     if (next) {
-      // Columns with a default start with it filled in.
-      setValues(
-        Object.fromEntries(
-          (metadata?.columns ?? [])
-            .filter((column) => column.defaultValue !== undefined)
-            .map((column) => [column.column, column.defaultValue as string])
-        )
-      )
-      setError(null)
-      setFieldErrors({})
-      setFkField(null)
+      setParentId("")
+      goTo(pickExisting ? "pick" : "new")
     }
   }
 
@@ -147,6 +179,8 @@ export function CreateRecordDialog({
     (column) => column.column
   )
 
+  const heading = step === "pick" ? (pickExisting?.title ?? title) : title
+
   return (
     <>
       <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -154,10 +188,22 @@ export function CreateRecordDialog({
           <Plus aria-hidden className="size-3.5" />
           Create
         </DialogTrigger>
-        <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-md">
+        <DialogContent
+          className={`flex max-h-[85vh] flex-col ${step === "pick" ? `h-[85vh] sm:max-w-xl ${FULL_SCREEN_ON_PHONE}` : "sm:max-w-md"}`}
+        >
           <DialogHeader className="shrink-0">
-            <DialogTitle>
-              {title ?? (
+            <DialogTitle className="flex items-center gap-2">
+              {pickExisting && step !== "pick" && (
+                <button
+                  type="button"
+                  aria-label="Back to the list"
+                  onClick={() => goTo("pick", parentId)}
+                  className="rounded p-1 text-admin-muted hover:bg-admin-surface-soft hover:text-admin-text"
+                >
+                  <ArrowLeft aria-hidden className="size-4" />
+                </button>
+              )}
+              {heading ?? (
                 <>
                   Create <span className="font-mono">{backendId}</span>
                 </>
@@ -165,141 +211,61 @@ export function CreateRecordDialog({
             </DialogTitle>
           </DialogHeader>
 
-          <div className="min-h-56 flex-1 overflow-y-auto">
-            {visibleColumns.length === 0 && (
-              <p className="text-sm text-admin-muted">This resource has no declared fields.</p>
-            )}
+          {step === "pick" && pickExisting ? (
+            <ExistingRowPicker
+              config={pickExisting}
+              backendId={backendId}
+              enabled={open}
+              parentId={parentId}
+              onParentChange={setParentId}
+              onNew={() => goTo("new", parentId)}
+              onAdded={() => {
+                router.refresh()
+                onCreated?.()
+              }}
+            />
+          ) : (
+            <>
+              <div className="min-h-56 flex-1 overflow-y-auto">
+                {visibleColumns.length === 0 && (
+                  <p className="text-sm text-admin-muted">This resource has no declared fields.</p>
+                )}
 
-            {visibleColumns.length > 0 && (
-              <div className="flex flex-col gap-3">
-                {visibleColumns.map((column) => (
-                <div key={column.column} className="flex flex-col gap-1">
-                  <label className="text-xs font-medium text-admin-muted">{column.column}</label>
-                  {column.keyType === "foreign" && column.backendChunkReference ? (
-                    <button
-                      type="button"
-                      onClick={() => setFkField(column.column)}
-                      className="rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-left text-sm text-admin-text hover:bg-admin-surface-soft"
-                    >
-                      {values[column.column] ? (
-                        <ForeignKeyLabel
-                          backendId={column.backendChunkReference}
-                          field={column.backendChunkReferenceField ?? "id"}
+                {visibleColumns.length > 0 && (
+                  <div className="flex flex-col gap-3">
+                    {visibleColumns.map((column) => (
+                      <div key={column.column} className="flex flex-col gap-1">
+                        <label className="text-xs font-medium text-admin-muted">{column.column}</label>
+                        <FieldInput
+                          column={column}
                           value={values[column.column]}
+                          onChange={(value) => {
+                            setValues((v) => ({ ...v, [column.column]: value }))
+                            clearFieldError(column.column)
+                          }}
+                          onPickForeignKey={() => setFkField(column.column)}
                         />
-                      ) : (
-                        `Select from ${column.backendChunkReference}…`
-                      )}
-                    </button>
-                  ) : column.keyType === "primary" ? (
-                    <div className="flex gap-1.5">
-                      <input
-                        type="text"
-                        value={values[column.column] ?? ""}
-                        onChange={(event) => {
-                        setValues((v) => ({ ...v, [column.column]: event.target.value }))
-                        clearFieldError(column.column)
-                      }}
-                        className="min-w-0 flex-1 rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-sm text-admin-text focus:outline-none focus:ring-2 focus:ring-admin-primary"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setValues((v) => ({ ...v, [column.column]: crypto.randomUUID() }))}
-                        className="shrink-0 rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-xs font-medium text-admin-text hover:bg-admin-surface-soft"
-                      >
-                        Generate
-                      </button>
-                    </div>
-                  ) : column.enumValues ? (
-                    <select
-                      value={values[column.column] ?? ""}
-                      onChange={(event) => {
-                        setValues((v) => ({ ...v, [column.column]: event.target.value }))
-                        clearFieldError(column.column)
-                      }}
-                      className="rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-sm text-admin-text focus:outline-none focus:ring-2 focus:ring-admin-primary"
-                    >
-                      <option value="">Pick one…</option>
-                      {column.enumValues.map((value) => (
-                        <option key={value} value={value}>
-                          {value}
-                        </option>
-                      ))}
-                    </select>
-                  ) : column.dataType === "boolean" ? (
-                    <Switch
-                      checked={values[column.column] === "true"}
-                      onCheckedChange={(checked) =>
-                        setValues((v) => ({ ...v, [column.column]: checked ? "true" : "false" }))
-                      }
-                    />
-                  ) : column.dataType === "date" ? (
-                    <input
-                      type="date"
-                      value={values[column.column] ?? ""}
-                      onChange={(event) => {
-                        setValues((v) => ({ ...v, [column.column]: event.target.value }))
-                        clearFieldError(column.column)
-                      }}
-                      className="rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-sm text-admin-text focus:outline-none focus:ring-2 focus:ring-admin-primary"
-                    />
-                  ) : column.dataType === "time without time zone" || column.dataType === "time with time zone" ? (
-                    // No native HTML input carries a UTC offset of its own -
-                    // "time with time zone" loses that part here, same
-                    // simplification "timestamp with time zone" makes below.
-                    <input
-                      type="time"
-                      step="1"
-                      value={values[column.column] ?? ""}
-                      onChange={(event) => {
-                        setValues((v) => ({ ...v, [column.column]: event.target.value }))
-                        clearFieldError(column.column)
-                      }}
-                      className="rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-sm text-admin-text focus:outline-none focus:ring-2 focus:ring-admin-primary"
-                    />
-                  ) : column.dataType === "timestamp without time zone" || column.dataType === "timestamp with time zone" ? (
-                    <input
-                      type="datetime-local"
-                      step="1"
-                      value={values[column.column] ?? ""}
-                      onChange={(event) => {
-                        setValues((v) => ({ ...v, [column.column]: event.target.value }))
-                        clearFieldError(column.column)
-                      }}
-                      className="rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-sm text-admin-text focus:outline-none focus:ring-2 focus:ring-admin-primary"
-                    />
-                  ) : (
-                    // Covers "interval" (free-form "2 days 3 hours" syntax -
-                    // no native input fits) and everything else.
-                    <input
-                      type="text"
-                      value={values[column.column] ?? ""}
-                      onChange={(event) => {
-                        setValues((v) => ({ ...v, [column.column]: event.target.value }))
-                        clearFieldError(column.column)
-                      }}
-                      className="rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-sm text-admin-text focus:outline-none focus:ring-2 focus:ring-admin-primary"
-                    />
-                  )}
-                  {fieldErrors[column.column] && (
-                    <span className="text-xs text-destructive">{fieldErrors[column.column]}</span>
-                  )}
-                </div>
-                ))}
+                        {fieldErrors[column.column] && (
+                          <span className="text-xs text-destructive">{fieldErrors[column.column]}</span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
-            )}
-          </div>
 
-          {error && <p className="shrink-0 text-sm text-destructive">{error}</p>}
+              {error && <p className="shrink-0 text-sm text-destructive">{error}</p>}
 
-          <DialogFooter className="shrink-0">
-            <Button variant="outline" type="button" onClick={() => setOpen(false)}>
-              Cancel
-            </Button>
-            <Button type="button" disabled={submitting} onClick={handleSubmit}>
-              {submitting ? "Creating…" : "Create"}
-            </Button>
-          </DialogFooter>
+              <DialogFooter className="shrink-0">
+                <Button variant="outline" type="button" onClick={() => setOpen(false)}>
+                  Cancel
+                </Button>
+                <Button type="button" disabled={submitting} onClick={handleSubmit}>
+                  {submitting ? "Creating…" : "Create"}
+                </Button>
+              </DialogFooter>
+            </>
+          )}
         </DialogContent>
       </Dialog>
 
@@ -320,4 +286,100 @@ export function CreateRecordDialog({
       )}
     </>
   )
+}
+
+const INPUT_CLASS =
+  "rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-sm text-admin-text focus:outline-none focus:ring-2 focus:ring-admin-primary"
+
+// One column's input, by its kind: foreign key (opens a picker), primary
+// key (with Generate), enum, boolean, date / time / timestamp, or text.
+function FieldInput({
+  column,
+  value,
+  onChange,
+  onPickForeignKey,
+}: {
+  column: ChunkColumnMetadata
+  value: string | undefined
+  onChange: (value: string) => void
+  onPickForeignKey: () => void
+}) {
+  if (column.keyType === "foreign" && column.backendChunkReference) {
+    return (
+      <button
+        type="button"
+        onClick={onPickForeignKey}
+        className="rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-left text-sm text-admin-text hover:bg-admin-surface-soft"
+      >
+        {value ? (
+          <ForeignKeyLabel
+            backendId={column.backendChunkReference}
+            field={column.backendChunkReferenceField ?? "id"}
+            value={value}
+          />
+        ) : (
+          `Select from ${column.backendChunkReference}…`
+        )}
+      </button>
+    )
+  }
+  if (column.keyType === "primary") {
+    return (
+      <div className="flex gap-1.5">
+        <input
+          type="text"
+          value={value ?? ""}
+          onChange={(event) => onChange(event.target.value)}
+          className={`min-w-0 flex-1 ${INPUT_CLASS}`}
+        />
+        <button
+          type="button"
+          onClick={() => onChange(crypto.randomUUID())}
+          className="shrink-0 rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-xs font-medium text-admin-text hover:bg-admin-surface-soft"
+        >
+          Generate
+        </button>
+      </div>
+    )
+  }
+  if (column.enumValues) {
+    return (
+      <select value={value ?? ""} onChange={(event) => onChange(event.target.value)} className={INPUT_CLASS}>
+        <option value="">Pick one…</option>
+        {column.enumValues.map((option) => (
+          <option key={option} value={option}>
+            {option}
+          </option>
+        ))}
+      </select>
+    )
+  }
+  if (column.dataType === "boolean") {
+    return <Switch checked={value === "true"} onCheckedChange={(checked) => onChange(checked ? "true" : "false")} />
+  }
+  if (column.dataType === "date") {
+    return <input type="date" value={value ?? ""} onChange={(event) => onChange(event.target.value)} className={INPUT_CLASS} />
+  }
+  if (column.dataType === "time without time zone" || column.dataType === "time with time zone") {
+    // No native HTML input carries a UTC offset of its own - "time with
+    // time zone" loses that part here, same simplification "timestamp
+    // with time zone" makes below.
+    return (
+      <input type="time" step="1" value={value ?? ""} onChange={(event) => onChange(event.target.value)} className={INPUT_CLASS} />
+    )
+  }
+  if (column.dataType === "timestamp without time zone" || column.dataType === "timestamp with time zone") {
+    return (
+      <input
+        type="datetime-local"
+        step="1"
+        value={value ?? ""}
+        onChange={(event) => onChange(event.target.value)}
+        className={INPUT_CLASS}
+      />
+    )
+  }
+  // Covers "interval" (free-form "2 days 3 hours" syntax - no native
+  // input fits) and everything else.
+  return <input type="text" value={value ?? ""} onChange={(event) => onChange(event.target.value)} className={INPUT_CLASS} />
 }

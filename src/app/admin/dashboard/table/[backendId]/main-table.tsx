@@ -8,7 +8,7 @@ import { formatCellValue } from "@/lib/format-cell-value"
 import { useDeleteSelection } from "./use-delete-selection"
 import { UniqueFieldDropdown } from "./unique-field-dropdown"
 import { SearchBox } from "./search-box"
-import { CreateRecordDialog } from "./create-record-dialog"
+import { CreateRecordDialog, type PickExistingConfig } from "./create-record-dialog"
 import { UpdateRecordDialog } from "./update-record-dialog"
 import { PromoteDialog, type PromoteConfig } from "./promote-dialog"
 import { AssigneesCell, type AssigneesConfig } from "./assignees-cell"
@@ -48,6 +48,9 @@ export interface CombinedForms {
   // Headings for the two dialogs, e.g. "New student enrollment".
   createTitle?: string
   updateTitle?: string
+  // Create starts by picking an existing row of the other table (e.g. a
+  // student) - "New …" there opens the full combined form.
+  pickExisting?: PickExistingConfig
 }
 
 export function MainTable({
@@ -152,6 +155,7 @@ export function MainTable({
             alsoFrom={combined?.alsoFrom}
             queryId={combined?.createQueryId}
             title={combined?.createTitle}
+            pickExisting={combined?.pickExisting}
           />
         </div>
       </div>

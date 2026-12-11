@@ -30,7 +30,7 @@ export interface PromoteConfig {
   detailColumns?: string[]
 }
 
-interface Course {
+export interface Course {
   id: string
   className: string
   code: string | null
@@ -42,7 +42,7 @@ interface Course {
 const COURSES = { name: "courses", alias: "C" }
 const ENROLLMENTS = { name: "enrollments", alias: "E" }
 
-async function fetchClasses(): Promise<Course[]> {
+export async function fetchClasses(): Promise<Course[]> {
   const { rows } = await callQuery<{ rows: Course[] }>(`${COURSES.name}.get`, {
     limit: 200,
     // Newest session first; within one, the order the courses were made in.

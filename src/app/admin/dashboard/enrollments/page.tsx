@@ -47,6 +47,30 @@ export default async function Page({
         updateQueryId: "enrollments.update-with-details",
         createTitle: "New student enrollment",
         updateTitle: "Edit student enrollment",
+        // Create: pick the class first, then every student is listed
+        // (search, scrolls for more) with the ones already in that class
+        // marked; tapping any other adds them to it. "New student" opens
+        // the full student + class form above, class filled in.
+        pickExisting: {
+          queryId: "students.get-for-course",
+          alias: "S",
+          field: "studentId",
+          parentField: "courseId",
+          flagColumn: "inCourse",
+          labelColumn: "studentName",
+          detailColumns: [
+            ["fatherName", "Father"],
+            ["motherName", "Mother"],
+            ["adhaarCardId", "Aadhaar"],
+            ["scholarNumber", "Scholar no."],
+          ],
+          title: "Enroll students",
+          parentLabel: "Class",
+          searchPlaceholder: "Search name, father, mother, Aadhaar, scholar no…",
+          newLabel: "New student",
+          flaggedLabel: "Already in class",
+          addedMessage: "Enrolled {name} in {parent}.",
+        },
       }}
       searchParams={await searchParams}
     />

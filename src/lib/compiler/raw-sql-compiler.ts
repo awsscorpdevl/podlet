@@ -202,7 +202,8 @@ function renderConditionClause(clause: string, params: unknown[]): string {
   // exist: uuid ~~ unknown" is exactly this, hit the moment a search spans
   // a table with any non-text column. "=" needs no cast: Postgres already
   // infers a bound parameter's type from the column it's compared against.
-  return operator === "LIKE" ? `${columnRef}::text ${operator} $${params.length}` : `${columnRef} ${operator} $${params.length}`
+  // LIKE runs as ILIKE: searching "rahul" should find "Rahul".
+  return operator === "LIKE" ? `${columnRef}::text ILIKE $${params.length}` : `${columnRef} ${operator} $${params.length}`
 }
 
 // The one CONDITION shape lib/query/request.ts's own "CONDITION"+"client"

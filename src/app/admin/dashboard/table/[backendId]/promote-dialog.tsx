@@ -42,8 +42,11 @@ export interface Course {
 const COURSES = { name: "courses", alias: "C" }
 const ENROLLMENTS = { name: "enrollments", alias: "E" }
 
+// Only the classes this user may add students to (courses.get-enrollable:
+// every class for the owner / podlet_admin, a group only its scoped ones) -
+// used by Promote and by Enroll (ExistingRowPicker).
 export async function fetchClasses(): Promise<Course[]> {
-  const { rows } = await callQuery<{ rows: Course[] }>(`${COURSES.name}.get`, {
+  const { rows } = await callQuery<{ rows: Course[] }>(`${COURSES.name}.get-enrollable`, {
     limit: 200,
     // Newest session first; within one, the order the courses were made in.
     sort: [

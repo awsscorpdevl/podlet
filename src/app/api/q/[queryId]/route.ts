@@ -31,16 +31,17 @@ type Params = { params: Promise<{ queryId: string }> }
 
 export async function POST(request: NextRequest, { params }: Params) {
   const { queryId } = await params
+  let body: unknown = {}
   try {
     const query = await fetchQuery(queryId)
     if (!query) return NextResponse.json({ error: `No query named "${queryId}".` }, { status: 404 })
-    const body = await request.json().catch(() => ({}))
+    body = await request.json().catch(() => ({}))
     if (typeof body !== "object" || body === null || Array.isArray(body)) {
       return NextResponse.json({ error: "The request body must be a JSON object." }, { status: 400 })
     }
     return NextResponse.json(await runQuery(query, body as Record<string, unknown>, await currentCaller()))
   } catch (error) {
-    return queryErrorResponse(error)
+    return queryErrorResponse(error, body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : undefined)
   }
 }
 

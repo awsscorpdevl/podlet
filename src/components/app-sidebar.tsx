@@ -43,9 +43,9 @@ const TABLES = [
 // rather than app data, same reasoning that already put "Users" here.
 const TEAM_TABLES = [
   { title: "Users", url: "/admin/dashboard/table/user" },
-  // Which rows of a root table each user gets in a role. Roles themselves
-  // (and their policies) are created in orchestration's Access page.
-  { title: "Scopes", url: "/admin/auth/access-management/scopes" },
+  // "Scopes" (/admin/auth/access-management/scopes) is hidden from the menu:
+  // class teachers are assigned from the Courses table instead. The page
+  // still works by its URL.
 ]
 
 // "Team" (who-can-access-what) is only offered to the account owner -

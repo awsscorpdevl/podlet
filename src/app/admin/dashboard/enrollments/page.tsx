@@ -47,6 +47,8 @@ export default async function Page({
         updateQueryId: "enrollments.update-with-details",
         createTitle: "New student enrollment",
         updateTitle: "Edit student enrollment",
+        // The session is always the class's - filled in, not typed.
+        copied: [{ field: "session", from: "courseId", column: "session" }],
         // Create: pick the class first, then every student is listed
         // (search, scrolls for more) with the ones already in that class
         // marked; tapping any other adds them to it. "New student" opens
@@ -56,6 +58,7 @@ export default async function Page({
           alias: "S",
           field: "studentId",
           parentField: "courseId",
+          fromParent: { session: "session" },
           flagColumn: "inCourse",
           labelColumn: "studentName",
           detailColumns: [

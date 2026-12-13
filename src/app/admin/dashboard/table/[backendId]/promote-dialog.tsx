@@ -127,7 +127,8 @@ export function PromoteDialog({
 
       if (toEnroll.length > 0) {
         await callQuery(`${ENROLLMENTS.name}.bulk-create`, {
-          rows: toEnroll.map((studentId) => ({ studentId, courseId: classId })),
+          // The enrollment's session is the class's session.
+          rows: toEnroll.map((studentId) => ({ studentId, courseId: classId, session: target?.session ?? "" })),
         })
       }
       setResult(

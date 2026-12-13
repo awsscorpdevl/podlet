@@ -24,10 +24,11 @@ import {
 } from "./chunk-metadata"
 import { callQuery } from "@/lib/query/client"
 import { ForeignKeyPickerDialog } from "./foreign-key-picker-dialog"
-import { ForeignKeyLabel } from "./foreign-key-label"
+import { ForeignKeyLabel, useCopiedValues, type CopiedField } from "./foreign-key-label"
 import { ExistingRowPicker, type PickExistingConfig } from "./existing-row-picker"
 
 export type { PickExistingConfig } from "./existing-row-picker"
+export type { CopiedField } from "./foreign-key-label"
 
 // "Create" button -> a dialog with one field per column in this
 // chunk's own declared metadata. A foreign key column doesn't get a
@@ -41,6 +42,8 @@ export type { PickExistingConfig } from "./existing-row-picker"
 // pickExisting: the dialog opens on ExistingRowPicker - pick the class,
 // then add existing rows of the other table (e.g. students) to it one tap
 // each. "New …" there opens the full alsoFrom form, class filled in.
+// copied: fields filled from the row a foreign key points at, shown locked
+// - e.g. an enrollment's session is the picked class's session.
 type Step = "pick" | "new"
 
 export function CreateRecordDialog({
@@ -50,6 +53,7 @@ export function CreateRecordDialog({
   queryId,
   title,
   pickExisting,
+  copied = NO_COPIED,
 }: {
   backendId: string
   onCreated?: () => void
@@ -58,6 +62,7 @@ export function CreateRecordDialog({
   // The dialog's heading, e.g. "New student enrollment" (default: the table).
   title?: string
   pickExisting?: PickExistingConfig
+  copied?: CopiedField[]
 }) {
   const router = useRouter()
   const [open, setOpen] = useState(false)
@@ -95,6 +100,9 @@ export function CreateRecordDialog({
     enabled: open && step !== "pick",
   })
 
+  // e.g. { session: "2026-2027" } once a class is picked.
+  const copiedValues = useCopiedValues(copied, metadata?.columns ?? [], values)
+
   // Columns with a default start with it filled in.
   function defaultsOf(columns: ChunkColumnMetadata[] | undefined) {
     return Object.fromEntries(
@@ -125,7 +133,13 @@ export function CreateRecordDialog({
 
   async function handleSubmit() {
     if (!metadata) return
-    const problems = checkFieldRules(rules ?? {}, values)
+    const waiting = copied.find((rule) => values[rule.from] && copiedValues[rule.field] === undefined)
+    if (waiting) {
+      setError(`Still loading ${waiting.field} - try again in a moment.`)
+      return
+    }
+    const filled = { ...values, ...definedOnly(copiedValues) }
+    const problems = checkFieldRules(rules ?? {}, filled)
     setFieldErrors(problems)
     if (Object.keys(problems).length > 0) {
       setError("Please fix the highlighted fields.")
@@ -145,7 +159,7 @@ export function CreateRecordDialog({
       const fields = Object.fromEntries(
         metadata.columns.map((column) => [
           column.column,
-          values[column.column] ?? (column.dataType === "boolean" ? "false" : ""),
+          filled[column.column] ?? (column.dataType === "boolean" ? "false" : ""),
         ])
       )
       await callQuery(createQueryId, fields)
@@ -233,9 +247,18 @@ export function CreateRecordDialog({
 
                 {visibleColumns.length > 0 && (
                   <div className="flex flex-col gap-3">
-                    {visibleColumns.map((column) => (
+                    {visibleColumns.map((column) => {
+                      const copy = copied.find((rule) => rule.field === column.column)
+                      return (
                       <div key={column.column} className="flex flex-col gap-1">
                         <label className="text-xs font-medium text-admin-muted">{column.column}</label>
+                        {copy ? (
+                          <CopiedInput
+                            value={copiedValues[copy.field]}
+                            picked={Boolean(values[copy.from])}
+                            from={copy.from}
+                          />
+                        ) : (
                         <FieldInput
                           column={column}
                           value={values[column.column]}
@@ -245,11 +268,13 @@ export function CreateRecordDialog({
                           }}
                           onPickForeignKey={() => setFkField(column.column)}
                         />
+                        )}
                         {fieldErrors[column.column] && (
                           <span className="text-xs text-destructive">{fieldErrors[column.column]}</span>
                         )}
                       </div>
-                    ))}
+                      )
+                    })}
                   </div>
                 )}
               </div>
@@ -288,8 +313,30 @@ export function CreateRecordDialog({
   )
 }
 
-const INPUT_CLASS =
+const NO_COPIED: CopiedField[] = []
+
+const definedOnly = (values: Record<string, string | undefined>) =>
+  Object.fromEntries(Object.entries(values).filter((entry): entry is [string, string] => entry[1] !== undefined))
+
+export const INPUT_CLASS =
   "rounded border border-admin-border bg-admin-surface px-2.5 py-1.5 text-sm text-admin-text focus:outline-none focus:ring-2 focus:ring-admin-primary"
+
+// A field filled from the picked row (see CopiedField): shown, not typed.
+export function CopiedInput({ value, picked, from }: { value: string | undefined; picked: boolean; from: string }) {
+  const text = !picked ? "" : value === undefined ? "Loading…" : value
+  return (
+    <>
+      <input
+        type="text"
+        disabled
+        value={text}
+        placeholder={`Pick ${from} first`}
+        className={`${INPUT_CLASS} cursor-not-allowed opacity-70`}
+      />
+      <span className="text-xs text-admin-muted">Filled from {from}</span>
+    </>
+  )
+}
 
 // One column's input, by its kind: foreign key (opens a picker), primary
 // key (with Generate), enum, boolean, date / time / timestamp, or text.

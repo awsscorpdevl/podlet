@@ -23,7 +23,8 @@ import {
 } from "./chunk-metadata"
 import { callQuery } from "@/lib/query/client"
 import { ForeignKeyPickerDialog } from "./foreign-key-picker-dialog"
-import { ForeignKeyLabel } from "./foreign-key-label"
+import { ForeignKeyLabel, useCopiedValues, type CopiedField } from "./foreign-key-label"
+import { CopiedInput } from "./create-record-dialog"
 
 // "Edit" button on a row -> a dialog with one field per column this
 // user can READ, prefilled from that row's own current values (same
@@ -41,6 +42,10 @@ import { ForeignKeyLabel } from "./foreign-key-label"
 // details, to enrollments.update-with-details (see fetchFormMetadata). The
 // row is the main table's (its id says which row), and its other keys
 // already carry the joined tables' values under their column names.
+//
+// copied: fields that follow the row a foreign key points at (e.g. an
+// enrollment's session follows its class) - shown locked and not sent;
+// the update query works them out itself from the picked row.
 export function UpdateRecordDialog({
   backendId,
   row,
@@ -49,6 +54,7 @@ export function UpdateRecordDialog({
   alsoFrom = [],
   queryId,
   title,
+  copied = NO_COPIED,
 }: {
   backendId: string
   row: Record<string, unknown>
@@ -59,6 +65,7 @@ export function UpdateRecordDialog({
   queryId?: string
   // The dialog's heading (default: "Update <table>").
   title?: string
+  copied?: CopiedField[]
 }) {
   const router = useRouter()
   const [open, setOpen] = useState(false)
@@ -88,6 +95,8 @@ export function UpdateRecordDialog({
     queryFn: () => fetchFieldRules(updateQueryId),
     enabled: open,
   })
+  const copiedValues = useCopiedValues(copied, metadata?.columns ?? [], values)
+  const isCopied = (name: string) => copied.some((rule) => rule.field === name)
 
   // A date/timestamp column's real value round-trips through
   // NextResponse.json() on the way here, which turns whatever Postgres
@@ -183,7 +192,8 @@ export function UpdateRecordDialog({
       // matches applyInputTypeGuard's "TEXT"+"client" dispatch, which
       // reads a field's value straight off the body under its own key.
       const changedColumns = visibleColumns.filter(
-        (column) => canUpdateField(column) && values[column.column] !== rowValue(column.column)
+        (column) =>
+          canUpdateField(column) && !isCopied(column.column) && values[column.column] !== rowValue(column.column)
       )
 
       if (changedColumns.length === 0) {
@@ -191,7 +201,14 @@ export function UpdateRecordDialog({
         return
       }
 
-      const fields = Object.fromEntries(changedColumns.map((column) => [column.column, values[column.column] ?? ""]))
+      const fields: Record<string, string> = Object.fromEntries(
+        changedColumns.map((column) => [column.column, values[column.column] ?? ""])
+      )
+      // The field a copied one follows always goes along, changed or not -
+      // the query works the copied one out from it (e.g. session from the class).
+      for (const rule of copied) {
+        if (!(rule.from in fields) && values[rule.from]) fields[rule.from] = values[rule.from]
+      }
       const problems = checkFieldRules(rules ?? {}, fields)
       setFieldErrors(problems)
       if (Object.keys(problems).length > 0) {
@@ -242,10 +259,17 @@ export function UpdateRecordDialog({
             <div className="flex flex-col gap-3">
               {formColumns.map((column) => {
                 const editable = canUpdateField(column)
+                const copy = copied.find((rule) => rule.field === column.column)
                 return (
                   <div key={column.column} className="flex flex-col gap-1">
                     <label className="text-xs font-medium text-admin-muted">{column.column}</label>
-                    {column.keyType === "foreign" && column.backendChunkReference ? (
+                    {copy ? (
+                      <CopiedInput
+                        value={copiedValues[copy.field]}
+                        picked={Boolean(values[copy.from])}
+                        from={copy.from}
+                      />
+                    ) : column.keyType === "foreign" && column.backendChunkReference ? (
                       <button
                         type="button"
                         disabled={!editable}
@@ -380,3 +404,5 @@ export function UpdateRecordDialog({
     </>
   )
 }
+
+const NO_COPIED: CopiedField[] = []

@@ -8,7 +8,7 @@ import { formatCellValue } from "@/lib/format-cell-value"
 import { useDeleteSelection } from "./use-delete-selection"
 import { UniqueFieldDropdown } from "./unique-field-dropdown"
 import { SearchBox } from "./search-box"
-import { CreateRecordDialog, type PickExistingConfig } from "./create-record-dialog"
+import { CreateRecordDialog, type CopiedField, type PickExistingConfig } from "./create-record-dialog"
 import { UpdateRecordDialog } from "./update-record-dialog"
 import { PromoteDialog, type PromoteConfig } from "./promote-dialog"
 import { AssigneesCell, type AssigneesConfig } from "./assignees-cell"
@@ -51,6 +51,9 @@ export interface CombinedForms {
   // Create starts by picking an existing row of the other table (e.g. a
   // student) - "New …" there opens the full combined form.
   pickExisting?: PickExistingConfig
+  // Fields filled from the row a foreign key points at, shown locked in
+  // both forms - e.g. the session from the picked class.
+  copied?: CopiedField[]
 }
 
 export function MainTable({
@@ -156,6 +159,7 @@ export function MainTable({
             queryId={combined?.createQueryId}
             title={combined?.createTitle}
             pickExisting={combined?.pickExisting}
+            copied={combined?.copied}
           />
         </div>
       </div>
@@ -227,6 +231,7 @@ export function MainTable({
                           alsoFrom={combined?.alsoFrom}
                           queryId={combined?.updateQueryId}
                           title={combined?.updateTitle}
+                          copied={combined?.copied}
                         />
                       </div>
                     </td>

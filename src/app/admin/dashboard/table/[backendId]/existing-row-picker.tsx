@@ -26,6 +26,9 @@ export interface PickExistingConfig {
   // This table's class column, e.g. "courseId" - picked at the top, sent to
   // the list query (under the same name) and with each new row.
   parentField: string
+  // Fields of the new row copied from the picked class, as { field: class
+  // column } - e.g. { session: "session" }.
+  fromParent?: Record<string, keyof Course>
   // The list's column saying "already in the picked class", e.g. "inCourse".
   flagColumn: string
   // The picked row's id column (default "id").
@@ -136,7 +139,10 @@ export function ExistingRowPicker({
     setError(null)
     setMessage(null)
     try {
-      await callQuery(`${backendId}.create`, { [config.field]: id, [config.parentField]: parentId })
+      const copied = Object.fromEntries(
+        Object.entries(config.fromParent ?? {}).map(([field, column]) => [field, String(parent?.[column] ?? "")])
+      )
+      await callQuery(`${backendId}.create`, { ...copied, [config.field]: id, [config.parentField]: parentId })
       setMessage((config.addedMessage ?? "Added {name} to {parent}.").replace("{name}", name).replace("{parent}", parentName))
       await refetch()
       onAdded()

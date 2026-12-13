@@ -2,6 +2,7 @@ import { cookies } from "next/headers"
 import { redirect } from "next/navigation"
 import { SESSION_COOKIE_NAME, SessionStoreUnavailableError, getSession } from "@/lib/auth/session"
 import { describeTable } from "@/lib/query/table-meta"
+import { callerOf } from "@/lib/query/run"
 import { EnumTabs } from "../table/[backendId]/enum-tabs"
 import { parseFilterParam } from "../table/[backendId]/filter-param"
 import { QueryProvider } from "../table/[backendId]/query-provider"
@@ -25,18 +26,12 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ f
   if (!session) redirect("/admin/auth/access-control/signin")
 
   // The session values come from the Courses table's session enum.
-  const courses = await describeTable("courses", {
-    userId: session.userId,
-    isOwner: session.userAccountType === "owner",
-  }).catch(() => null)
+  const courses = await describeTable("courses", callerOf(session)).catch(() => null)
   const sessions = courses?.metadata.columns.find((column) => column.column === "session")?.enumValues ?? []
 
   // Whether this user may add / remove course subjects (their role's grants;
   // the owner may always) - the board hides what they can't use.
-  const links = await describeTable("course-subjects", {
-    userId: session.userId,
-    isOwner: session.userAccountType === "owner",
-  }).catch(() => null)
+  const links = await describeTable("course-subjects", callerOf(session)).catch(() => null)
   const canCreate = links?.permissions.canCreate ?? false
   const canDelete = links?.permissions.canDelete ?? false
 
@@ -52,7 +47,13 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ f
         {sessions.length > 0 && <EnumTabs field={SESSION_FIELD} values={sessions} active={active} />}
         <QueryProvider>
           {/* Keyed by session so the board starts fresh on a tab change. */}
-          <CourseSubjectsBoard key={current ?? "all"} session={current} canCreate={canCreate} canDelete={canDelete} />
+          <CourseSubjectsBoard
+            key={current ?? "all"}
+            session={current}
+            canCreate={canCreate}
+            canDelete={canDelete}
+            isOwner={session.userAccountType === "owner"}
+          />
         </QueryProvider>
       </div>
     </div>

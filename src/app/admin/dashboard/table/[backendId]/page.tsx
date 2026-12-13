@@ -5,6 +5,7 @@ import { SESSION_COOKIE_NAME, SessionStoreUnavailableError, getSession } from "@
 import { QueryProvider } from "./query-provider"
 import { MainTable, type CombinedForms } from "./main-table"
 import type { AssigneesConfig } from "./assignees-cell"
+import { callerOf } from "@/lib/query/run"
 import { buildClientConditions } from "./client-conditions"
 import { orderColumns, type ChunkMetadata } from "./chunk-metadata"
 import { queryUrl } from "@/lib/query/client"
@@ -197,7 +198,7 @@ export async function ChunkTable({
     ])
     if (tabs?.valuesFrom && tabs.valuesFrom !== backendId) {
       tabColumns = (
-        await describeTable(tabs.valuesFrom, { userId: session.userId, isOwner: session.userAccountType === "owner" })
+        await describeTable(tabs.valuesFrom, callerOf(session))
       )?.metadata.columns
     }
   } catch (error) {
@@ -241,7 +242,12 @@ export async function ChunkTable({
 
   // Shaped by the route (the query's own outputType) - rows keyed by bare
   // column names, total already a number. See output-shaper.ts.
-  const { rows, total } = body as { rows: Record<string, unknown>[]; total: number }
+  // hiddenColumns: ones the member's role may not read (sent back empty) - left out.
+  const { rows, total, hiddenColumns: roleHidden = [] } = body as {
+    rows: Record<string, unknown>[]
+    total: number
+    hiddenColumns?: string[]
+  }
   const allColumns = rows.length > 0 ? Object.keys(rows[0]) : []
   // A column flagged "ignoreInRead" (e.g. a primary key only needed
   // internally) still comes back in every row - MainTable's own
@@ -249,7 +255,10 @@ export async function ChunkTable({
   // it's just not rendered as its own visible column.
   const columns = orderColumns(
     allColumns.filter(
-      (column) => !metadata?.columns.find((c) => c.column === column)?.ignoreInRead && !hiddenColumns.includes(column)
+      (column) =>
+        !metadata?.columns.find((c) => c.column === column)?.ignoreInRead &&
+        !hiddenColumns.includes(column) &&
+        !roleHidden.includes(column)
     ),
     (column) => column,
     columnOrder

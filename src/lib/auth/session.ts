@@ -10,6 +10,10 @@ export interface SessionData {
   // an owner apart from a normal user without an extra DB query on
   // every request. See lib/query/request.ts's own owner-bypass logic.
   userAccountType: string | null
+  // The role a member works as right now, when they have more than one
+  // (picked on /admin/choose-role) - every page and query then runs as it.
+  // Checked against their scopes on each use, so it can't grant anything.
+  activeRole?: string | null
 }
 
 const SESSION_KEY_PREFIX = "podlet:session:"
@@ -55,4 +59,12 @@ export async function getSession(sessionId: string): Promise<SessionData | null>
 export async function destroySession(sessionId: string): Promise<void> {
   const redis = await requireRedis()
   await redis.del(SESSION_KEY_PREFIX + sessionId)
+}
+
+/** Changes a session in place, keeping its expiry. */
+export async function updateSession(sessionId: string, patch: Partial<Omit<SessionData, "createdAt">>): Promise<void> {
+  const redis = await requireRedis()
+  const current = await getSession(sessionId)
+  if (!current) return
+  await redis.set(SESSION_KEY_PREFIX + sessionId, JSON.stringify({ ...current, ...patch }), "KEEPTTL")
 }

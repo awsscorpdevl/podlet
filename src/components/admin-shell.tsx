@@ -1,5 +1,8 @@
 import { cookies } from "next/headers"
+import Link from "next/link"
 import { redirect } from "next/navigation"
+import { ArrowLeftRightIcon } from "lucide-react"
+import { myRoleNames, roleLabel } from "@/lib/rbac/my-roles"
 import { SESSION_COOKIE_NAME, SessionStoreUnavailableError, getSession } from "@/lib/auth/session"
 import { AppSidebar } from "@/components/app-sidebar"
 import { Separator } from "@/components/ui/separator"
@@ -21,6 +24,11 @@ import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/s
 // check too (e.g. table/[backendId]/page.tsx) is now redundant, not
 // wrong - this shell already guarantees a session by the time any
 // child renders.
+//
+// Also where a member with more than one role is held to ONE at a time: no
+// role picked yet (or one they've lost) sends them to /admin/choose-role;
+// otherwise the picked role shows in the sidebar and the top bar, with a way
+// to switch. Members with one role and the owner never see any of it.
 export async function AdminShell({ children }: { children: React.ReactNode }) {
   const cookieStore = await cookies()
   const sessionId = cookieStore.get(SESSION_COOKIE_NAME)?.value
@@ -36,9 +44,18 @@ export async function AdminShell({ children }: { children: React.ReactNode }) {
     redirect("/admin/auth/access-control/signin")
   }
 
+  let workingAs: string | null = null
+  if (session.userAccountType !== "owner") {
+    const roles = await myRoleNames(session.userId)
+    if (roles.length > 1) {
+      if (!session.activeRole || !roles.includes(session.activeRole)) redirect("/admin/choose-role")
+      workingAs = roleLabel(session.activeRole)
+    }
+  }
+
   return (
     <SidebarProvider>
-      <AppSidebar email={session.email} isOwner={session.userAccountType === "owner"} />
+      <AppSidebar email={session.email} isOwner={session.userAccountType === "owner"} workingAs={workingAs} />
       {/* SidebarProvider's own wrapper is a row flex container (sidebar
           beside this inset) - as a plain flex-1 row item, SidebarInset
           would default to min-width:auto and stretch to fit a wide
@@ -49,6 +66,17 @@ export async function AdminShell({ children }: { children: React.ReactNode }) {
         <header className="flex h-14 shrink-0 items-center gap-2 border-b border-admin-border px-4">
           <SidebarTrigger className="-ml-1" />
           <Separator orientation="vertical" className="mr-2 data-vertical:h-4 data-vertical:self-auto" />
+          {workingAs && (
+            <Link
+              href="/admin/choose-role"
+              title="Switch role"
+              className="ml-auto inline-flex items-center gap-1.5 rounded-full border border-admin-border bg-admin-surface px-3 py-1 text-xs text-admin-text hover:bg-admin-surface-soft"
+            >
+              <span className="text-admin-muted">Working as</span>
+              <span className="font-medium">{workingAs}</span>
+              <ArrowLeftRightIcon aria-hidden className="size-3.5 text-admin-muted" />
+            </Link>
+          )}
         </header>
         <div className="flex min-w-0 flex-1 flex-col">{children}</div>
       </SidebarInset>

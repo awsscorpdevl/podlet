@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { SESSION_COOKIE_NAME, SessionStoreUnavailableError, getSession } from "@/lib/auth/session"
 import { fetchQuery } from "@/lib/query/definitions"
 import { queryErrorResponse } from "@/lib/query/errors"
-import { runQuery, type Caller } from "@/lib/query/run"
+import { callerOf, runQuery, type Caller } from "@/lib/query/run"
 import type { QueryField } from "@/lib/query/types"
 
 // One backend query per URL (orchestration's backend_queries):
@@ -24,7 +24,7 @@ async function currentCaller(): Promise<Caller | null> {
     if (error instanceof SessionStoreUnavailableError) return null
     throw error
   })
-  return session ? { userId: session.userId, isOwner: session.userAccountType === "owner" } : null
+  return session ? callerOf(session) : null
 }
 
 type Params = { params: Promise<{ queryId: string }> }

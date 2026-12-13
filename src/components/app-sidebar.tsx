@@ -3,7 +3,7 @@
 import * as React from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { GraduationCapIcon, LayoutDashboardIcon, TableIcon, UsersIcon } from "lucide-react"
+import { ArrowLeftRightIcon, GraduationCapIcon, LayoutDashboardIcon, TableIcon, UsersIcon } from "lucide-react"
 
 import { NavMain } from "@/components/nav-main"
 import { NavUser } from "@/components/nav-user"
@@ -52,11 +52,14 @@ const TEAM_TABLES = [
 // a member just doesn't see the group. Hiding it here is navigation only,
 // not access control: each table route still enforces the caller's own
 // permissions server-side (each query runs inside the caller's group role).
+// workingAs: the role a member with several roles works as right now (see
+// AdminShell) - shown under the brand, tapping it goes to switch.
 export function AppSidebar({
   email,
   isOwner,
+  workingAs = null,
   ...props
-}: { email: string; isOwner: boolean } & React.ComponentProps<typeof Sidebar>) {
+}: { email: string; isOwner: boolean; workingAs?: string | null } & React.ComponentProps<typeof Sidebar>) {
   // On a phone the sidebar slides in over the page - close it once a link
   // has taken you to another page.
   const pathname = usePathname()
@@ -79,6 +82,22 @@ export function AppSidebar({
               </div>
             </SidebarMenuButton>
           </SidebarMenuItem>
+          {workingAs && (
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                tooltip={`Working as ${workingAs} - switch`}
+                render={<Link href="/admin/choose-role" />}
+                className="h-auto border border-sidebar-border py-1.5"
+              >
+                <ArrowLeftRightIcon />
+                <div className="grid flex-1 text-left leading-tight">
+                  <span className="text-[11px] text-muted-foreground">Working as</span>
+                  <span className="truncate text-sm font-medium">{workingAs}</span>
+                </div>
+                <span className="text-xs text-muted-foreground">Switch</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          )}
         </SidebarMenu>
       </SidebarHeader>
       <SidebarContent>

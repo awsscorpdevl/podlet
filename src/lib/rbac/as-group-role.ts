@@ -38,6 +38,7 @@ export class RbacRuntimeError extends Error {
  * The group role a user acts as on this table - taken from their scopes
  * (rbac.role_scope, managed on podlet's Scopes page): a user acts as a role
  * they have scope rows in. With scopes in more than one role, the first of:
+ *   0. the role they picked to work as (session.activeRole), if they still have it
  *   1. a role with a scope on this very table (it's the root)
  *   2. their only role
  *   3. a role that has any permission on this table (GRANT, from orchestration)
@@ -45,7 +46,11 @@ export class RbacRuntimeError extends Error {
  * null when the user has no scope rows at all, or RBAC isn't enabled (no
  * rbac.role_scope yet) - the request is then refused.
  */
-export async function resolveUserRole(appUserId: string, table: string): Promise<{ roleName: string } | null> {
+export async function resolveUserRole(
+  appUserId: string,
+  table: string,
+  activeRole: string | null = null
+): Promise<{ roleName: string } | null> {
   const pool = getPool()
   const scopeTable = await pool.query<{ exists: boolean }>(`SELECT to_regclass('rbac.role_scope') IS NOT NULL AS exists`)
   if (!scopeTable.rows[0]?.exists) {
@@ -68,6 +73,7 @@ export async function resolveUserRole(appUserId: string, table: string): Promise
   )
   const roles = result.rows
   const chosen =
+    (activeRole ? roles.find((role) => role.roleName === activeRole) : undefined) ??
     roles.find((role) => role.scopesThisTable) ??
     (roles.length === 1 ? roles[0] : undefined) ??
     roles.find((role) => role.canUseTable) ??

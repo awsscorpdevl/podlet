@@ -109,7 +109,7 @@ export async function describeTable(name: string, caller: Caller): Promise<Table
   let role: string | null = null
   let privileges: Awaited<ReturnType<typeof readRolePrivileges>> | null = null
   if (!caller.isOwner) {
-    role = (await resolveUserRole(caller.userId, table))?.roleName ?? null
+    role = (await resolveUserRole(caller.userId, table, caller.activeRole ?? null))?.roleName ?? null
     privileges = role ? await readRolePrivileges(role, table, columnNames) : null
   }
   const permissions = caller.isOwner

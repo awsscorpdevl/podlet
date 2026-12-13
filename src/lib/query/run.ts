@@ -4,6 +4,7 @@ import { compileRawSql } from "@/lib/compiler/raw-sql-compiler"
 import { shapeOutput } from "@/lib/compiler/output-shaper"
 import type { FieldDefinition } from "@/lib/compiler/sql-fields"
 import { APP_USER_SETTING, resolveUserRole, runAsGroupRole } from "@/lib/rbac/as-group-role"
+import { maskUnreadableColumns } from "./mask-columns"
 import { guardProtectedTables } from "./protected-tables"
 import { resolveRequest } from "./request"
 import { QueryRequestError, type BackendQuery, type QueryField } from "./types"
@@ -21,6 +22,13 @@ import { QueryRequestError, type BackendQuery, type QueryField } from "./types"
 export interface Caller {
   userId: string
   isOwner: boolean
+  // The role a member picked to work as (see lib/auth/session.ts).
+  activeRole?: string | null
+}
+
+/** The caller a signed-in session stands for. */
+export function callerOf(session: { userId: string; userAccountType: string | null; activeRole?: string | null }): Caller {
+  return { userId: session.userId, isOwner: session.userAccountType === "owner", activeRole: session.activeRole ?? null }
 }
 
 export async function runQuery(query: BackendQuery, body: Record<string, unknown>, caller: Caller | null) {
@@ -35,7 +43,7 @@ export async function runQuery(query: BackendQuery, body: Record<string, unknown
   // as the app's DB user - a public query should only read public data).
   let role: string | null = null
   if (caller && !caller.isOwner && query.access !== "public") {
-    const resolved = await resolveUserRole(caller.userId, mainTable(query))
+    const resolved = await resolveUserRole(caller.userId, mainTable(query), caller.activeRole ?? null)
     if (!resolved) {
       throw new QueryRequestError(
         "You have no role yet - the owner can give you a scope in a role on Team → Scopes.",
@@ -49,11 +57,21 @@ export async function runQuery(query: BackendQuery, body: Record<string, unknown
   guardProtectedTables(query, body)
   const values = await resolveRequest(query.request, body, role)
   const inputType = toCompilerFields(query.request)
+  // As a group role, columns it may not read come back empty instead of
+  // refusing the whole statement (see mask-columns.ts).
+  const hiddenByTable = new Map()
+  const hiddenColumns = new Set<string>()
   const execute = async (client: Pick<PoolClient, "query">) => {
     const results: unknown[][] = []
     for (const statement of query.sql) {
-      const { sql, params } = compileRawSql(statement, inputType, values)
-      results.push((await client.query(sql, params)).rows)
+      const compiled = compileRawSql(statement, inputType, values)
+      let sql = compiled.sql
+      if (role !== null) {
+        const masked = await maskUnreadableColumns(compiled.sql, role, hiddenByTable)
+        sql = masked.sql
+        for (const column of masked.hidden) hiddenColumns.add(column)
+      }
+      results.push((await client.query(sql, compiled.params)).rows)
     }
     return results
   }
@@ -62,7 +80,13 @@ export async function runQuery(query: BackendQuery, body: Record<string, unknown
     role !== null
       ? await runAsGroupRole(role, caller!.userId, execute)
       : await inTransaction(execute, caller?.userId ?? null)
-  return query.response ? shapeOutput(query.response, results, query.id) : results
+  const output = query.response ? shapeOutput(query.response, results, query.id) : results
+  // Which columns came back empty because the role may not read them - the
+  // table page leaves those out. Only on an object reply (e.g. { rows, total }).
+  if (hiddenColumns.size > 0 && output && typeof output === "object" && !Array.isArray(output)) {
+    return { ...(output as Record<string, unknown>), hiddenColumns: [...hiddenColumns] }
+  }
+  return output
 }
 
 /** The table a query is mostly about - picks the member's role when they have several. */

@@ -77,8 +77,19 @@ function parseActiveSort(raw: string | null, field: string): "asc" | "desc" | nu
 
 // "field" is the "alias.column" reference every request/URL param uses;
 // "label" is what the header shows (the bare column name) - defaults to
-// "field" when not given.
-export function UniqueFieldDropdown({ queryId, field, label }: { queryId: string; field: string; label?: string }) {
+// "field" when not given. chip: drawn as a rounded chip (the column chips
+// above the cards), lit up while it sorts or filters.
+export function UniqueFieldDropdown({
+  queryId,
+  field,
+  label,
+  chip = false,
+}: {
+  queryId: string
+  field: string
+  label?: string
+  chip?: boolean
+}) {
   const [open, setOpen] = useState(false)
   const [pendingValues, setPendingValues] = useState<string[]>([])
   // Local-only, like pendingValues - never navigates, just narrows
@@ -160,15 +171,31 @@ export function UniqueFieldDropdown({ queryId, field, label }: { queryId: string
     setOpen(false)
   }
 
+  const active = activeSort !== null || activeFilterValues.length > 0
   return (
-    <span className="inline-flex items-center gap-1">
+    <span
+      className={
+        chip
+          ? `inline-flex items-center gap-1 rounded-full border py-1 pl-3 pr-1.5 text-xs font-medium ${
+              active
+                ? "border-admin-primary bg-admin-primary-soft text-admin-primary-strong"
+                : "border-admin-border bg-admin-surface text-admin-text"
+            }`
+          : "inline-flex items-center gap-1"
+      }
+    >
       {label ?? field}
+      {chip && activeFilterValues.length > 0 && (
+        <span className="rounded-full bg-admin-primary px-1.5 text-[10px] leading-4 text-admin-on-primary">
+          {activeFilterValues.length}
+        </span>
+      )}
       <span className="flex flex-col">
         <button
           type="button"
           onClick={() => handleSort("asc")}
           aria-label={`Sort ${field} ascending`}
-          className="leading-none"
+          className={chip ? "rounded leading-none hover:bg-black/5" : "leading-none"}
         >
           <ChevronUp aria-hidden className={`size-3 ${activeSort === "asc" ? "text-admin-primary-strong" : "text-admin-muted"}`} />
         </button>
@@ -176,13 +203,16 @@ export function UniqueFieldDropdown({ queryId, field, label }: { queryId: string
           type="button"
           onClick={() => handleSort("desc")}
           aria-label={`Sort ${field} descending`}
-          className="-mt-1 leading-none"
+          className={chip ? "-mt-1 rounded leading-none hover:bg-black/5" : "-mt-1 leading-none"}
         >
           <ChevronDown aria-hidden className={`size-3 ${activeSort === "desc" ? "text-admin-primary-strong" : "text-admin-muted"}`} />
         </button>
       </span>
       <DropdownMenu open={open} onOpenChange={handleOpenChange}>
-      <DropdownMenuTrigger className="inline-flex items-center gap-1 rounded px-1 hover:text-admin-text">
+      <DropdownMenuTrigger
+        aria-label={`Filter ${label ?? field}`}
+        className={`inline-flex items-center gap-1 rounded px-1 hover:text-admin-text ${chip ? "py-1 hover:bg-black/5" : ""}`}
+      >
         <Filter aria-hidden className={`size-3 ${activeFilterValues.length > 0 ? "text-admin-primary-strong" : ""}`} />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">

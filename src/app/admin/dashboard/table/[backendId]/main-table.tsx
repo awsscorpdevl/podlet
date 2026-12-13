@@ -4,7 +4,8 @@ import { useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { useRouter } from "next/navigation"
 import { buildFieldDataTypes, fetchChunkMetadata, qualifyField } from "./chunk-metadata"
-import { formatCellValue } from "@/lib/format-cell-value"
+import { formatCellValue, isImageColumn } from "@/lib/format-cell-value"
+import { RowAvatar } from "./image-input"
 import { useDeleteSelection } from "./use-delete-selection"
 import { UniqueFieldDropdown } from "./unique-field-dropdown"
 import { SearchBox } from "./search-box"
@@ -164,84 +165,116 @@ export function MainTable({
         </div>
       </div>
 
-      <div className="overflow-x-auto rounded-xl border border-admin-border bg-admin-surface">
-        <table className="w-full text-left text-sm">
-          <thead className="bg-admin-surface-soft text-admin-muted">
-            <tr>
-              {selectable && (
-                <th className="w-8 px-3 py-2 sm:px-4 sm:py-3">
+      {/* Every column as a chip - its sort arrows and value filter - instead
+          of table headers, so nothing needs scrolling sideways. */}
+      {columns.length > 0 && (
+        <div className="mb-3 flex flex-wrap items-center gap-1.5">
+          {selectable && (
+            <label className="mr-1 inline-flex items-center gap-1.5 rounded-full border border-admin-border bg-admin-surface px-3 py-1 text-xs text-admin-text">
+              <input
+                type="checkbox"
+                checked={wholePageChecked}
+                disabled={pageValues.length === 0}
+                onChange={() => setRows(pageValues, !wholePageChecked)}
+                className="size-3.5 accent-admin-primary"
+              />
+              Select all
+            </label>
+          )}
+          {/* A photo column is the cards' avatar - nothing to sort or filter. */}
+          {columns.filter((column) => !isImageColumn(column)).map((column) =>
+            !ownColumns || ownColumns.includes(column) ? (
+              <UniqueFieldDropdown
+                key={column}
+                chip
+                queryId={distinctQueryId ?? `${backendId}.distinct-values`}
+                field={qualifyField(alias, column)}
+                label={columnLabel(column)}
+              />
+            ) : (
+              <span
+                key={column}
+                title="From a joined table - can't sort or filter by it"
+                className="inline-flex items-center rounded-full border border-dashed border-admin-border px-3 py-1 text-xs text-admin-muted"
+              >
+                {columnLabel(column)}
+              </span>
+            )
+          )}
+        </div>
+      )}
+
+      {/* One long card per row: the first column as its title (with the
+          photo, if the row has one), every other column as label + value. */}
+      <div className="flex flex-col gap-2">
+        {rows.map((row, index) => {
+          const rowValue = rowValueOf(row)
+          const checked = checkedValues.has(rowValue)
+          const imageColumn = columns.find((column) => isImageColumn(column))
+          const [titleColumn, ...rest] = columns.filter((column) => column !== imageColumn)
+          const cell = (column: string) =>
+            assignees?.column === column ? (
+              <AssigneesCell row={row} config={assignees} />
+            ) : (
+              formatCellValue(fieldDataTypes[column], row[column]) || <span className="text-admin-muted">—</span>
+            )
+          return (
+            <div
+              key={rowValue || index}
+              className={`rounded-xl border bg-admin-surface p-3 sm:p-4 ${
+                checked ? "border-admin-primary ring-1 ring-admin-primary" : "border-admin-border"
+              }`}
+            >
+              <div className="flex items-center gap-3">
+                {selectable && (
                   <input
                     type="checkbox"
-                    aria-label="Select every row on this page"
-                    checked={wholePageChecked}
-                    disabled={pageValues.length === 0}
-                    onChange={() => setRows(pageValues, !wholePageChecked)}
-                    className="size-4 accent-admin-primary"
+                    aria-label="Select this row"
+                    checked={checked}
+                    disabled={!rowValue}
+                    onChange={() => toggleRow(rowValue)}
+                    className="size-4 shrink-0 accent-admin-primary"
                   />
-                </th>
-              )}
-              {columns.map((column) => (
-                <th key={column} className="whitespace-nowrap px-3 py-2 sm:px-4 sm:py-3 font-medium">
-                  {!ownColumns || ownColumns.includes(column) ? (
-                    <UniqueFieldDropdown
-                      queryId={distinctQueryId ?? `${backendId}.distinct-values`}
-                      field={qualifyField(alias, column)}
-                      label={column}
+                )}
+                <RowAvatar url={imageColumn ? row[imageColumn] : null} name={titleColumn ? String(row[titleColumn] ?? "") : ""} />
+                <div className="min-w-0 flex-1">
+                  {titleColumn && (
+                    <div className="break-words text-base font-semibold text-admin-text">{cell(titleColumn)}</div>
+                  )}
+                </div>
+                {columns.length > 0 && (
+                  <div className="shrink-0">
+                    <UpdateRecordDialog
+                      backendId={backendId}
+                      row={row}
+                      alsoFrom={combined?.alsoFrom}
+                      queryId={combined?.updateQueryId}
+                      title={combined?.updateTitle}
+                      copied={combined?.copied}
                     />
-                  ) : (
-                    <span title="From a joined table">{column}</span>
-                  )}
-                </th>
-              ))}
-              {columns.length > 0 && <th className="w-px px-3 py-2 sm:px-4 sm:py-3" />}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row, index) => {
-              const rowValue = rowIdentityKey ? String(row[rowIdentityKey] ?? "") : ""
-              const checked = checkedValues.has(rowValue)
-              return (
-                <tr key={index} className="border-t border-admin-border">
-                  {selectable && (
-                    <td className="px-3 py-2 sm:px-4 sm:py-3">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        disabled={!rowValue}
-                        onChange={() => toggleRow(rowValue)}
-                        className="size-4 accent-admin-primary"
-                      />
-                    </td>
-                  )}
-                  {columns.map((column) => (
-                    <td key={column} className="whitespace-nowrap px-3 py-2 sm:px-4 sm:py-3 text-admin-text">
-                      {assignees?.column === column ? (
-                        <AssigneesCell row={row} config={assignees} />
-                      ) : (
-                        formatCellValue(fieldDataTypes[column], row[column])
-                      )}
-                    </td>
+                  </div>
+                )}
+              </div>
+              {rest.length > 0 && (
+                <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2.5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6">
+                  {rest.map((column) => (
+                    <div key={column} className="min-w-0">
+                      <dt className="truncate text-[11px] font-medium uppercase tracking-wide text-admin-muted">
+                        {columnLabel(column)}
+                      </dt>
+                      <dd className="break-words text-sm text-admin-text">{cell(column)}</dd>
+                    </div>
                   ))}
-                  {columns.length > 0 && (
-                    <td className="whitespace-nowrap px-3 py-2 sm:px-4 sm:py-3">
-                      <div className="flex items-center gap-2">
-                        <UpdateRecordDialog
-                          backendId={backendId}
-                          row={row}
-                          alsoFrom={combined?.alsoFrom}
-                          queryId={combined?.updateQueryId}
-                          title={combined?.updateTitle}
-                          copied={combined?.copied}
-                        />
-                      </div>
-                    </td>
-                  )}
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
-        {rows.length === 0 && <p className="px-4 py-6 text-center text-admin-muted">No rows.</p>}
+                </dl>
+              )}
+            </div>
+          )
+        })}
+        {rows.length === 0 && (
+          <p className="rounded-xl border border-admin-border bg-admin-surface px-4 py-6 text-center text-admin-muted">
+            No rows.
+          </p>
+        )}
       </div>
 
       <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
@@ -272,4 +305,15 @@ export function MainTable({
       </Dialog>
     </>
   )
+}
+
+/** "studentName" -> "Student name", "SSSMID" stays, "adhaarCardId" -> "Adhaar card id". */
+export function columnLabel(column: string): string {
+  if (/^[A-Z0-9_]+$/.test(column)) return column
+  const words = column
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ")
+    .trim()
+    .toLowerCase()
+  return words.charAt(0).toUpperCase() + words.slice(1)
 }

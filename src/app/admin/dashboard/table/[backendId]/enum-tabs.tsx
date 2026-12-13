@@ -1,6 +1,6 @@
 "use client"
 
-import Link from "next/link"
+import { TableLink } from "./table-refresh"
 import { usePathname, useSearchParams } from "next/navigation"
 import { withFieldFilter } from "./filter-param"
 
@@ -23,7 +23,7 @@ export function EnumTabs({ field, values, active = [] }: { field: string; values
       {tabs.map((tab) => {
         const selected = current === tab.value
         return (
-          <Link
+          <TableLink
             key={tab.value || "all"}
             role="tab"
             aria-selected={selected}
@@ -35,7 +35,7 @@ export function EnumTabs({ field, values, active = [] }: { field: string; values
             }`}
           >
             {tab.label}
-          </Link>
+          </TableLink>
         )
       })}
     </div>

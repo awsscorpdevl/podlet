@@ -1,9 +1,9 @@
-import Link from "next/link"
 import { headers, cookies } from "next/headers"
 import { redirect } from "next/navigation"
 import { SESSION_COOKIE_NAME, SessionStoreUnavailableError, getSession } from "@/lib/auth/session"
 import { QueryProvider } from "./query-provider"
 import { MainTable, type CombinedForms } from "./main-table"
+import { RefreshOverlay, TableLink, TableRefreshProvider } from "./table-refresh"
 import type { AssigneesConfig } from "./assignees-cell"
 import { callerOf } from "@/lib/query/run"
 import { buildClientConditions } from "./client-conditions"
@@ -288,7 +288,10 @@ export async function ChunkTable({
   return (
     <div className="min-h-svh bg-admin-bg p-4 sm:p-6">
       <div className="mx-auto max-w-5xl">
+        <TableRefreshProvider>
         <h1 className="mb-4 text-xl sm:text-2xl font-bold text-admin-text">{title ?? backendId}</h1>
+        {/* Dimmed and locked while the list reloads (see table-refresh.tsx). */}
+        <RefreshOverlay>
         {tabField && tabValues?.length ? (
           <EnumTabs field={tabField} values={tabValues} active={filters[tabField]} />
         ) : null}
@@ -311,21 +314,21 @@ export async function ChunkTable({
             <span className="hidden sm:inline">Rows per page:</span>
             <span className="sm:hidden">Rows:</span>
             {PAGE_SIZE_OPTIONS.map((size) => (
-              <Link
+              <TableLink
                 key={size}
                 href={buildHref({ limit: size, page: 1 })}
                 className={`rounded px-2 py-1 ${size === currentLimit ? "bg-admin-primary-soft text-admin-primary-strong" : "hover:text-admin-text"}`}
               >
                 {size}
-              </Link>
+              </TableLink>
             ))}
           </div>
 
           <div className="flex items-center gap-1 text-sm sm:gap-2">
             {hasPreviousPage ? (
-              <Link href={buildHref({ page: currentPage - 1 })} className="rounded px-2 py-1 text-admin-text hover:bg-admin-surface-soft">
+              <TableLink href={buildHref({ page: currentPage - 1 })} className="rounded px-2 py-1 text-admin-text hover:bg-admin-surface-soft">
                 <span aria-hidden>←</span> <span className="hidden sm:inline">Previous</span>
-              </Link>
+              </TableLink>
             ) : (
               <span className="rounded px-2 py-1 text-admin-muted"><span aria-hidden>←</span> <span className="hidden sm:inline">Previous</span></span>
             )}
@@ -334,14 +337,16 @@ export async function ChunkTable({
               <span className="hidden sm:inline"> ({totalCount} total)</span>
             </span>
             {hasNextPage ? (
-              <Link href={buildHref({ page: currentPage + 1 })} className="rounded px-2 py-1 text-admin-text hover:bg-admin-surface-soft">
+              <TableLink href={buildHref({ page: currentPage + 1 })} className="rounded px-2 py-1 text-admin-text hover:bg-admin-surface-soft">
                 <span className="hidden sm:inline">Next</span> <span aria-hidden>→</span>
-              </Link>
+              </TableLink>
             ) : (
               <span className="rounded px-2 py-1 text-admin-muted"><span className="hidden sm:inline">Next</span> <span aria-hidden>→</span></span>
             )}
           </div>
         </div>
+        </RefreshOverlay>
+        </TableRefreshProvider>
       </div>
     </div>
   )

@@ -1,8 +1,8 @@
 "use client"
 
 import { useState } from "react"
+import { useTableRefresh } from "./table-refresh"
 import { useQuery } from "@tanstack/react-query"
-import { useRouter } from "next/navigation"
 import { Pencil } from "lucide-react"
 import {
   Dialog,
@@ -69,7 +69,7 @@ export function UpdateRecordDialog({
   title?: string
   copied?: CopiedField[]
 }) {
-  const router = useRouter()
+  const { refresh } = useTableRefresh()
   const [open, setOpen] = useState(false)
   const [values, setValues] = useState<Record<string, string>>({})
   const [fkField, setFkField] = useState<string | null>(null)
@@ -220,7 +220,7 @@ export function UpdateRecordDialog({
 
       await callQuery(updateQueryId, { ...fields, id: rowId })
       setOpen(false)
-      router.refresh()
+      refresh()
       onUpdated?.()
     } catch (err) {
       setError(err instanceof Error ? err.message : "Request failed")

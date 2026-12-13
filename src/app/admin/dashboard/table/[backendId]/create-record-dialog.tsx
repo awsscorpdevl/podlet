@@ -1,8 +1,8 @@
 "use client"
 
 import { useState } from "react"
+import { useTableRefresh } from "./table-refresh"
 import { useQuery } from "@tanstack/react-query"
-import { useRouter } from "next/navigation"
 import { ArrowLeft, Plus } from "lucide-react"
 import {
   Dialog,
@@ -66,7 +66,7 @@ export function CreateRecordDialog({
   pickExisting?: PickExistingConfig
   copied?: CopiedField[]
 }) {
-  const router = useRouter()
+  const { refresh } = useTableRefresh()
   const [open, setOpen] = useState(false)
   const [step, setStep] = useState<Step>(pickExisting ? "pick" : "new")
   // The class picked in ExistingRowPicker, kept for "New …".
@@ -166,7 +166,7 @@ export function CreateRecordDialog({
       )
       await callQuery(createQueryId, fields)
       setOpen(false)
-      router.refresh()
+      refresh()
       onCreated?.()
     } catch (err) {
       setError(err instanceof Error ? err.message : "Request failed")
@@ -236,7 +236,7 @@ export function CreateRecordDialog({
               onParentChange={setParentId}
               onNew={() => goTo("new", parentId)}
               onAdded={() => {
-                router.refresh()
+                refresh()
                 onCreated?.()
               }}
             />

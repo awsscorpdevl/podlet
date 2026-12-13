@@ -2,11 +2,12 @@
 
 import { useRef, useState } from "react"
 import { useInfiniteQuery } from "@tanstack/react-query"
-import { usePathname, useRouter, useSearchParams } from "next/navigation"
+import { usePathname, useSearchParams } from "next/navigation"
 import { ChevronDown, ChevronUp, Filter, Search } from "lucide-react"
 import { useEffect } from "react"
 import { callQuery } from "@/lib/query/client"
 import { parseFilterParam, withFieldFilter } from "./filter-param"
+import { useTableRefresh } from "./table-refresh"
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -101,7 +102,7 @@ export function UniqueFieldDropdown({
   const [searchInput, setSearchInput] = useState("")
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const sentinelRef = useRef<HTMLDivElement | null>(null)
-  const router = useRouter()
+  const { navigate } = useTableRefresh()
   const pathname = usePathname()
   const searchParams = useSearchParams()
 
@@ -143,7 +144,7 @@ export function UniqueFieldDropdown({
     const params = new URLSearchParams(searchParams.toString())
     params.set("sort", `SORT(${field}:${direction})`)
     params.set("page", "PAGE(1)")
-    router.push(`${pathname}?${params.toString()}`)
+    navigate(`${pathname}?${params.toString()}`)
   }
 
   function handleOpenChange(next: boolean) {
@@ -167,7 +168,7 @@ export function UniqueFieldDropdown({
 
   function handleApply() {
     const params = withFieldFilter(searchParams, field, pendingValues)
-    router.push(`${pathname}?${params.toString()}`)
+    navigate(`${pathname}?${params.toString()}`)
     setOpen(false)
   }
 

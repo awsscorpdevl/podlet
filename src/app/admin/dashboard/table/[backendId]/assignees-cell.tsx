@@ -1,7 +1,7 @@
 "use client"
 
 import { useDeferredValue, useEffect, useRef, useState } from "react"
-import { useRouter } from "next/navigation"
+import { useTableRefresh } from "./table-refresh"
 import { useInfiniteQuery } from "@tanstack/react-query"
 import { Check, ChevronDown, Loader2, Search, Users, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -59,7 +59,7 @@ const nameOf = (user: { firstName?: string | null; lastName?: string | null; use
   [user.firstName, user.lastName].filter(Boolean).join(" ") || user.username || null
 
 export function AssigneesCell({ row, config }: { row: Record<string, unknown>; config: AssigneesConfig }) {
-  const router = useRouter()
+  const { refresh } = useTableRefresh()
   const saved = Array.isArray(row[config.column]) ? (row[config.column] as Assignee[]) : []
   const [open, setOpen] = useState(false)
   const title = config.titleColumn ? row[config.titleColumn] : null
@@ -96,7 +96,7 @@ export function AssigneesCell({ row, config }: { row: Record<string, unknown>; c
             rowId={String(row[config.idColumn] ?? "")}
             initial={saved}
             config={config}
-            onChanged={() => router.refresh()}
+            onChanged={() => refresh()}
           />
         )}
 

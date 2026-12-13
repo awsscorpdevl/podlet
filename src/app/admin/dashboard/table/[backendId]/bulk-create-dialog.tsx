@@ -1,8 +1,8 @@
 "use client"
 
 import { useState } from "react"
+import { useTableRefresh } from "./table-refresh"
 import { useQuery } from "@tanstack/react-query"
-import { useRouter } from "next/navigation"
 import { FileSpreadsheet } from "lucide-react"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
@@ -16,7 +16,7 @@ import { BulkUploadPanel } from "./bulk-upload-panel"
 // has a "bulk-create" query, and only to someone who can create on it -
 // same fail-closed rule as CreateRecordDialog.
 export function BulkCreateDialog({ backendId }: { backendId: string }) {
-  const router = useRouter()
+  const { refresh } = useTableRefresh()
   const [open, setOpen] = useState(false)
 
   const { data: metadata } = useQuery({
@@ -58,7 +58,7 @@ export function BulkCreateDialog({ backendId }: { backendId: string }) {
           onCancel={() => setOpen(false)}
           onDone={() => {
             setOpen(false)
-            router.refresh()
+            refresh()
           }}
         />
       </DialogContent>

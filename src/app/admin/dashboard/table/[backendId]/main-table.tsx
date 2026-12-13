@@ -1,8 +1,8 @@
 "use client"
 
 import { useState } from "react"
+import { useTableRefresh } from "./table-refresh"
 import { useQuery } from "@tanstack/react-query"
-import { useRouter } from "next/navigation"
 import { buildFieldDataTypes, fetchChunkMetadata, qualifyField } from "./chunk-metadata"
 import { formatCellValue, isImageColumn } from "@/lib/format-cell-value"
 import { RowAvatar } from "./image-input"
@@ -88,7 +88,7 @@ export function MainTable({
   // edited from a searchable user dropdown - see AssigneesCell.
   assignees?: AssigneesConfig
 }) {
-  const router = useRouter()
+  const { refresh } = useTableRefresh()
   const [confirmOpen, setConfirmOpen] = useState(false)
 
   const { data: metadata } = useQuery({
@@ -107,7 +107,7 @@ export function MainTable({
   const fieldDataTypes = { ...buildFieldDataTypes(relatedMetadata), ...buildFieldDataTypes(metadata) }
 
   const { checkedValues, deleting, deleteError, canDelete, rowIdentityKey, toggleRow, setRows, resetSelection, confirmDelete } =
-    useDeleteSelection(backendId, metadata, () => router.refresh())
+    useDeleteSelection(backendId, metadata, () => refresh())
 
   // Promoting creates rows of this table, through its bulk-create.
   const canPromote =
@@ -137,7 +137,7 @@ export function MainTable({
               rows={selectedRows}
               onDone={() => {
                 resetSelection()
-                router.refresh()
+                refresh()
               }}
             />
           )}

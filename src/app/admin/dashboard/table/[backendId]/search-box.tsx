@@ -1,9 +1,10 @@
 "use client"
 
 import { useState } from "react"
-import { usePathname, useRouter, useSearchParams } from "next/navigation"
+import { usePathname, useSearchParams } from "next/navigation"
 import { Search, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { useTableRefresh } from "./table-refresh"
 
 // "SEARCH(term:[*])" -> term, so the input shows whatever search is
 // currently applied (e.g. after a page reload) instead of starting
@@ -21,7 +22,7 @@ function parseActiveSearch(raw: string | null): string {
 // pressed, which submits the same form), same one-shot behavior as the
 // pagination/page-size Links elsewhere on this page.
 export function SearchBox() {
-  const router = useRouter()
+  const { navigate } = useTableRefresh()
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const [term, setTerm] = useState(() => parseActiveSearch(searchParams.get("search")))
@@ -35,7 +36,7 @@ export function SearchBox() {
       params.delete("search")
     }
     params.set("page", "PAGE(1)")
-    router.push(`${pathname}?${params.toString()}`)
+    navigate(`${pathname}?${params.toString()}`)
   }
 
   return (

@@ -24,6 +24,8 @@ import {
 } from "./chunk-metadata"
 import { callQuery } from "@/lib/query/client"
 import { ForeignKeyPickerDialog } from "./foreign-key-picker-dialog"
+import { ImageInput } from "./image-input"
+import { isImageColumn } from "@/lib/format-cell-value"
 import { ForeignKeyLabel, useCopiedValues, type CopiedField } from "./foreign-key-label"
 import { ExistingRowPicker, type PickExistingConfig } from "./existing-row-picker"
 
@@ -400,6 +402,9 @@ function FieldInput({
         ))}
       </select>
     )
+  }
+  if (isImageColumn(column.column) && column.table) {
+    return <ImageInput table={column.table} column={column.column} value={value} onChange={onChange} />
   }
   if (column.dataType === "boolean") {
     return <Switch checked={value === "true"} onCheckedChange={(checked) => onChange(checked ? "true" : "false")} />

@@ -15,6 +15,8 @@ import type { BackendQuery, QueryField } from "./types"
 
 export interface TableColumn {
   column: string
+  // The table it's a column of (a combined form mixes tables).
+  table: string
   dataType: string
   keyType: "primary" | "foreign" | "none"
   backendChunkReference?: string
@@ -239,6 +241,7 @@ async function readColumns(table: string): Promise<TableColumn[]> {
   )
   return result.rows.map((row) => ({
     column: row.name,
+    table,
     dataType: row.enum_values ? "enum" : row.data_type,
     ...(row.enum_values ? { enumValues: row.enum_values } : {}),
     keyType: row.is_primary ? "primary" : row.ref_table ? "foreign" : "none",

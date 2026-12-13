@@ -23,6 +23,8 @@ import {
 } from "./chunk-metadata"
 import { callQuery } from "@/lib/query/client"
 import { ForeignKeyPickerDialog } from "./foreign-key-picker-dialog"
+import { ImageInput } from "./image-input"
+import { isImageColumn } from "@/lib/format-cell-value"
 import { ForeignKeyLabel, useCopiedValues, type CopiedField } from "./foreign-key-label"
 import { CopiedInput } from "./create-record-dialog"
 
@@ -304,6 +306,17 @@ export function UpdateRecordDialog({
                           </option>
                         ))}
                       </select>
+                    ) : isImageColumn(column.column) && column.table ? (
+                      <ImageInput
+                        table={column.table}
+                        column={column.column}
+                        disabled={!editable}
+                        value={values[column.column]}
+                        onChange={(url) => {
+                          setValues((v) => ({ ...v, [column.column]: url }))
+                          clearFieldError(column.column)
+                        }}
+                      />
                     ) : column.dataType === "boolean" ? (
                       <Switch
                         disabled={!editable}

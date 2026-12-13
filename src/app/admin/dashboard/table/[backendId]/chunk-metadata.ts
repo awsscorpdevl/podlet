@@ -5,6 +5,8 @@
 
 export interface ChunkColumnMetadata {
   column: string
+  // The table it's a column of (a combined form mixes tables).
+  table?: string
   dataType: string
   keyType: "primary" | "foreign" | "none"
   backendChunkReference?: string

@@ -7,6 +7,11 @@
 // 05-Jan-2022 03:45 PM instead. "time"/"time with
 // time zone" and "interval" are already human-readable as the raw
 // string Postgres/node-pg returns, so they pass through unchanged.
+/** A column holding an image's link, by its name: profilePic, photo, image, avatar... */
+export function isImageColumn(column: string): boolean {
+  return /(pic|photo|image|avatar)(url)?$/i.test(column)
+}
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 // The school's own clock, the same on the server and in every browser - so

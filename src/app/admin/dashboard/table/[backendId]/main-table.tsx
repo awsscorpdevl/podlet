@@ -168,9 +168,11 @@ export function MainTable({
       {/* Every column as a chip - its sort arrows and value filter - instead
           of table headers, so nothing needs scrolling sideways. */}
       {columns.length > 0 && (
-        <div className="mb-3 flex flex-wrap items-center gap-1.5">
+        // One row: "Select all" stays put, the chips scroll sideways when they
+        // don't fit (their filter menus open above the page, so nothing's cut).
+        <div className="mb-3 flex items-center gap-1.5">
           {selectable && (
-            <label className="mr-1 inline-flex items-center gap-1.5 rounded-full border border-admin-border bg-admin-surface px-3 py-1 text-xs text-admin-text">
+            <label className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-admin-border bg-admin-surface px-3 py-1 text-xs text-admin-text">
               <input
                 type="checkbox"
                 checked={wholePageChecked}
@@ -181,6 +183,7 @@ export function MainTable({
               Select all
             </label>
           )}
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-1 [scrollbar-width:thin] [&>*]:shrink-0 [&>*]:whitespace-nowrap">
           {/* A photo column is the cards' avatar - nothing to sort or filter. */}
           {columns.filter((column) => !isImageColumn(column)).map((column) =>
             !ownColumns || ownColumns.includes(column) ? (
@@ -201,6 +204,7 @@ export function MainTable({
               </span>
             )
           )}
+          </div>
         </div>
       )}
 

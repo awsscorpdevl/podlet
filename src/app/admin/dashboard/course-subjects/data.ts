@@ -1,5 +1,6 @@
 import { callQuery } from "@/lib/query/client"
 import { escapeConditionLiteral } from "../table/[backendId]/client-conditions"
+import type { Assignee } from "../table/[backendId]/assignees-cell"
 
 // Courses, subjects and the links between them (CourseSubjects - a
 // many-to-many table), read and written through their generated backend
@@ -93,4 +94,17 @@ export async function createLinks(rows: { courseId: string; subjectId: string; i
 export async function deleteLinks(ids: string[]) {
   if (ids.length === 0) return
   await callQuery("course-subjects.delete", { id: ids })
+}
+
+/**
+ * Owner only: each course subject's subject teachers (subject_teacher scopes
+ * on CourseSubjects), by course subject id.
+ */
+export async function fetchSubjectTeachers(): Promise<Map<string, Assignee[]>> {
+  const result = await callQuery<{ rows: (Assignee & { courseSubjectId: string })[] }>("course-subjects.get-teachers", {})
+  const byLink = new Map<string, Assignee[]>()
+  for (const { courseSubjectId, ...teacher } of result.rows) {
+    byLink.set(courseSubjectId, [...(byLink.get(courseSubjectId) ?? []), teacher])
+  }
+  return byLink
 }

@@ -2,10 +2,11 @@
 
 import { useMemo, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { BookOpenIcon, Loader2Icon, PlusIcon, SearchIcon, XIcon } from "lucide-react"
+import { BookOpenIcon, Loader2Icon, PlusIcon, SearchIcon, UsersIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { AssignSubjectsDialog } from "./assign-subjects-dialog"
-import { type CourseSubject, deleteLinks, fetchLinks } from "./data"
+import { type CourseSubject, fetchLinks, fetchSubjectTeachers } from "./data"
+import { SubjectDialog } from "./subject-dialog"
 
 // Course subjects as a board: one card per course, its subjects as chips
 // (filled = required, dashed = optional). Everything on it comes from one
@@ -17,7 +18,11 @@ import { type CourseSubject, deleteLinks, fetchLinks } from "./data"
 // its first ones.
 //
 // canCreate / canDelete: whether this user may add / remove links; the
-// buttons and the chips' x are only shown when they may.
+// buttons are only shown when they may.
+//
+// A chip is one tap target (no small buttons side by side to miss-tap): it
+// opens SubjectDialog - the owner's subject teachers for it (the count shows
+// on the chip), and "Remove from <course>" with a second confirming tap.
 
 interface CourseCard {
   courseId: string
@@ -31,18 +36,21 @@ export function CourseSubjectsBoard({
   session,
   canCreate,
   canDelete,
+  isOwner,
 }: {
   session: string | null
   canCreate: boolean
   canDelete: boolean
+  isOwner: boolean
 }) {
   const queryClient = useQueryClient()
   const [search, setSearch] = useState("")
   const [dialog, setDialog] = useState<{ open: boolean; courseIds: string[] }>({ open: false, courseIds: [] })
-  const [removing, setRemoving] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  // The chip tapped - its SubjectDialog is open.
+  const [openLink, setOpenLink] = useState<CourseSubject | null>(null)
 
   const links = useQuery({ queryKey: ["cs-links", session], queryFn: () => fetchLinks(session) })
+  const teachers = useQuery({ queryKey: ["cs-teachers"], queryFn: fetchSubjectTeachers, enabled: isOwner })
 
   // One card per course, straight from the joined rows. Rows come required
   // first, then by subject name; cards newest session first, then by code.
@@ -76,20 +84,7 @@ export function CourseSubjectsBoard({
   )
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["cs-links"] })
-
-  async function remove(link: CourseSubject) {
-    if (!confirm(`Remove ${link.subjectName ?? "this subject"} from ${link.className ?? "this course"}?`)) return
-    setRemoving(link.id)
-    setError(null)
-    try {
-      await deleteLinks([link.id])
-      await refresh()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't remove it")
-    } finally {
-      setRemoving(null)
-    }
-  }
+  const chipOpens = isOwner || canDelete
 
   return (
     <div className="flex flex-col gap-4">
@@ -123,7 +118,6 @@ export function CourseSubjectsBoard({
         </span>
       </div>
 
-      {error && <p className="text-sm text-destructive">{error}</p>}
       {links.error ? (
         <p className="rounded-xl border border-admin-border bg-admin-surface px-4 py-6 text-center text-admin-muted">
           {links.error instanceof Error ? links.error.message : "Couldn't load the course subjects."}
@@ -161,36 +155,43 @@ export function CourseSubjectsBoard({
               </div>
 
               <div className="flex flex-wrap gap-1.5">
-                {card.links.map((link) => (
-                  <span
-                    key={link.id}
-                    title={link.isOptional ? "Optional" : "Required"}
-                    className={`inline-flex items-center gap-1 rounded-full py-0.5 text-xs font-medium ${
-                      canDelete ? "pl-2.5 pr-1" : "px-2.5"
-                    } ${
-                      link.isOptional
-                        ? "border border-dashed border-admin-primary text-admin-primary-strong"
-                        : "bg-admin-primary text-white"
-                    }`}
-                  >
-                    {link.subjectName ?? link.subjectId}
-                    {canDelete && (
-                      <button
-                        type="button"
-                        aria-label={`Remove ${link.subjectName ?? "subject"}`}
-                        disabled={removing === link.id}
-                        onClick={() => remove(link)}
-                        className="rounded-full p-0.5 opacity-70 hover:bg-black/10 hover:opacity-100 disabled:opacity-40"
-                      >
-                        {removing === link.id ? (
-                          <Loader2Icon className="size-3 animate-spin" />
-                        ) : (
-                          <XIcon className="size-3" />
-                        )}
-                      </button>
-                    )}
-                  </span>
-                ))}
+                {card.links.map((link) => {
+                  const teacherCount = teachers.data?.get(link.id)?.length ?? 0
+                  const look = `inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium ${
+                    link.isOptional
+                      ? "border border-dashed border-admin-primary text-admin-primary-strong"
+                      : "bg-admin-primary text-white"
+                  }`
+                  const label = (
+                    <>
+                      {link.subjectName ?? link.subjectId}
+                      {/* The owner always sees it - the hint that tapping assigns teachers. */}
+                      {isOwner && (
+                        <span
+                          className={`inline-flex items-center gap-0.5 ${teacherCount > 0 ? "opacity-90" : "opacity-60"}`}
+                        >
+                          <UsersIcon className="size-3" />
+                          <span className="tabular-nums">{teacherCount > 0 ? teacherCount : "+"}</span>
+                        </span>
+                      )}
+                    </>
+                  )
+                  return chipOpens ? (
+                    <button
+                      key={link.id}
+                      type="button"
+                      title={`${link.isOptional ? "Optional" : "Required"} - tap to ${isOwner ? "assign teachers or remove" : "remove"}`}
+                      onClick={() => setOpenLink(link)}
+                      className={`${look} hover:opacity-85 focus:outline-none focus-visible:ring-2 focus-visible:ring-admin-primary focus-visible:ring-offset-1`}
+                    >
+                      {label}
+                    </button>
+                  ) : (
+                    <span key={link.id} title={link.isOptional ? "Optional" : "Required"} className={look}>
+                      {label}
+                    </span>
+                  )
+                })}
               </div>
 
               {canCreate && (
@@ -206,6 +207,20 @@ export function CourseSubjectsBoard({
             </div>
           ))}
         </div>
+      )}
+
+      {openLink && (
+        <SubjectDialog
+          // Starts over once the teachers have loaded, if it was opened before.
+          key={`${openLink.id}-${teachers.isSuccess}`}
+          link={openLink}
+          teachers={teachers.data?.get(openLink.id) ?? []}
+          isOwner={isOwner}
+          canDelete={canDelete}
+          onClose={() => setOpenLink(null)}
+          onTeachersChanged={() => void queryClient.invalidateQueries({ queryKey: ["cs-teachers"] })}
+          onRemoved={refresh}
+        />
       )}
 
       {dialog.open && links.data && (

@@ -18,11 +18,11 @@ import { callQuery } from "@/lib/query/client"
 import { escapeConditionLiteral } from "./client-conditions"
 
 // A table cell for the people assigned to a row (e.g. a course's class
-// teachers): a button with how many there are. It opens a dialog with the
-// assigned people as removable name badges, and a searchable dropdown of
-// users (email / name / username, 20 more loading as you scroll) to add
-// more. Every add / remove is saved at once, through the row's own add /
-// remove queries (e.g. courses.add-class-teacher).
+// teachers): a button with how many there are. It opens a dialog with
+// AssigneesPanel - the assigned people as removable name badges, and a
+// searchable dropdown of users (email / name / username, 20 more loading as
+// you scroll) to add more. Every add / remove is saved at once, through the
+// row's own add / remove queries (e.g. courses.add-class-teacher).
 
 export interface AssigneesConfig {
   // The row's column holding [{ id, email, name }] and the row's id column.
@@ -60,41 +60,13 @@ const nameOf = (user: { firstName?: string | null; lastName?: string | null; use
 
 export function AssigneesCell({ row, config }: { row: Record<string, unknown>; config: AssigneesConfig }) {
   const router = useRouter()
-  const rowId = String(row[config.idColumn] ?? "")
   const saved = Array.isArray(row[config.column]) ? (row[config.column] as Assignee[]) : []
   const [open, setOpen] = useState(false)
-  // The list while the dialog is open, so a change shows at once.
-  const [assigned, setAssigned] = useState<Assignee[]>(saved)
-  const [busy, setBusy] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
   const title = config.titleColumn ? row[config.titleColumn] : null
-
-  function handleOpenChange(next: boolean) {
-    if (next) {
-      setAssigned(saved)
-      setError(null)
-    }
-    setOpen(next)
-  }
-
-  async function change(user: Assignee, add: boolean) {
-    setBusy(user.id)
-    setError(null)
-    try {
-      await callQuery(add ? config.addQueryId : config.removeQueryId, { [config.rowIdField]: rowId, userId: user.id })
-      setAssigned((current) => (add ? [...current, user] : current.filter((a) => a.id !== user.id)))
-      router.refresh()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't save the change")
-    } finally {
-      setBusy(null)
-    }
-  }
-
   const count = saved.length
 
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
+    <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger
         render={
           <Button
@@ -118,51 +90,15 @@ export function AssigneesCell({ row, config }: { row: Record<string, unknown>; c
           <DialogDescription>Changes are saved as soon as you add or remove someone.</DialogDescription>
         </DialogHeader>
 
-        <div className="flex min-h-0 flex-1 flex-col gap-4">
-          <div className="flex flex-col gap-2">
-            <span className="text-xs font-medium text-admin-muted">Assigned ({assigned.length})</span>
-            {assigned.length === 0 ? (
-              <p className="rounded-lg border border-dashed border-admin-border px-3 py-3 text-center text-sm text-admin-muted">
-                Nobody yet - pick someone below.
-              </p>
-            ) : (
-              <div className="flex flex-wrap gap-1.5">
-                {assigned.map((person) => (
-                  <span
-                    key={person.id}
-                    className="inline-flex max-w-full items-center gap-1 rounded-full bg-admin-primary-soft py-1 pl-3 pr-1 text-sm text-admin-primary-strong"
-                    title={person.email ?? person.id}
-                  >
-                    <span className="truncate">{person.name || person.email || person.id}</span>
-                    <button
-                      type="button"
-                      aria-label={`Remove ${person.name || person.email || person.id}`}
-                      disabled={busy !== null}
-                      onClick={() => change(person, false)}
-                      className="rounded-full p-0.5 hover:bg-black/10 disabled:opacity-50"
-                    >
-                      {busy === person.id ? (
-                        <Loader2 aria-hidden className="size-3.5 animate-spin" />
-                      ) : (
-                        <X aria-hidden className="size-3.5" />
-                      )}
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <UserPicker
-            assignedIds={new Set(assigned.map((a) => a.id))}
-            busy={busy}
-            onToggle={(user, isAssigned) =>
-              change({ id: user.id, email: user.email, name: nameOf(user) }, !isAssigned)
-            }
+        {/* Mounted on open, so it starts from the row's saved list. */}
+        {open && (
+          <AssigneesPanel
+            rowId={String(row[config.idColumn] ?? "")}
+            initial={saved}
+            config={config}
+            onChanged={() => router.refresh()}
           />
-
-          {error && <p className="text-sm text-destructive">{error}</p>}
-        </div>
+        )}
 
         <DialogFooter className="shrink-0">
           <Button type="button" onClick={() => setOpen(false)}>
@@ -171,6 +107,85 @@ export function AssigneesCell({ row, config }: { row: Record<string, unknown>; c
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  )
+}
+
+// The people assigned to one row, as removable badges, and the user
+// dropdown to add more - each change saved at once, then onChanged.
+export function AssigneesPanel({
+  rowId,
+  initial,
+  config,
+  onChanged,
+}: {
+  rowId: string
+  initial: Assignee[]
+  config: Pick<AssigneesConfig, "rowIdField" | "addQueryId" | "removeQueryId">
+  onChanged: () => void
+}) {
+  // The list as changed here, so a change shows at once.
+  const [assigned, setAssigned] = useState<Assignee[]>(initial)
+  const [busy, setBusy] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  async function change(user: Assignee, add: boolean) {
+    setBusy(user.id)
+    setError(null)
+    try {
+      await callQuery(add ? config.addQueryId : config.removeQueryId, { [config.rowIdField]: rowId, userId: user.id })
+      setAssigned((current) => (add ? [...current, user] : current.filter((a) => a.id !== user.id)))
+      onChanged()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't save the change")
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-4">
+      <div className="flex flex-col gap-2">
+        <span className="text-xs font-medium text-admin-muted">Assigned ({assigned.length})</span>
+        {assigned.length === 0 ? (
+          <p className="rounded-lg border border-dashed border-admin-border px-3 py-3 text-center text-sm text-admin-muted">
+            Nobody yet - pick someone below.
+          </p>
+        ) : (
+          <div className="flex flex-wrap gap-1.5">
+            {assigned.map((person) => (
+              <span
+                key={person.id}
+                className="inline-flex max-w-full items-center gap-1 rounded-full bg-admin-primary-soft py-1 pl-3 pr-1 text-sm text-admin-primary-strong"
+                title={person.email ?? person.id}
+              >
+                <span className="truncate">{person.name || person.email || person.id}</span>
+                <button
+                  type="button"
+                  aria-label={`Remove ${person.name || person.email || person.id}`}
+                  disabled={busy !== null}
+                  onClick={() => change(person, false)}
+                  className="rounded-full p-0.5 hover:bg-black/10 disabled:opacity-50"
+                >
+                  {busy === person.id ? (
+                    <Loader2 aria-hidden className="size-3.5 animate-spin" />
+                  ) : (
+                    <X aria-hidden className="size-3.5" />
+                  )}
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <UserPicker
+        assignedIds={new Set(assigned.map((a) => a.id))}
+        busy={busy}
+        onToggle={(user, isAssigned) => change({ id: user.id, email: user.email, name: nameOf(user) }, !isAssigned)}
+      />
+
+      {error && <p className="text-sm text-destructive">{error}</p>}
+    </div>
   )
 }
 

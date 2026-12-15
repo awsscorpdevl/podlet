@@ -57,6 +57,8 @@ export default async function Page({
         copied: [{ field: "session", from: "courseId", column: "session" }],
         // Only the owner gives a discount; teachers just see it on the card.
         ownerOnly: ["discountOnFee", "discountOnAdmissionFee"],
+        // Changed with "Fee" (its own query), never in the general Edit.
+        updateHidden: ["discountOnFee", "discountOnAdmissionFee"],
         // Create: pick the class first, then every student is listed
         // (search, scrolls for more) with the ones already in that class
         // marked; tapping any other adds them to it. "New student" opens
@@ -82,6 +84,15 @@ export default async function Page({
           flaggedLabel: "Already in class",
           addedMessage: "Enrolled {name} in {parent}.",
         },
+      }}
+      // "Fee" on each card (owner only): the two discounts, each 0 up to its
+      // class's fee - enrollments.update-fee refuses anything else too.
+      feeUpdate={{
+        queryId: "enrollments.update-fee",
+        fields: [
+          { field: "discountOnFee", feeColumn: "courseFee", label: "Course fee" },
+          { field: "discountOnAdmissionFee", feeColumn: "admissionFee", label: "Admission fee" },
+        ],
       }}
       searchParams={await searchParams}
     />

@@ -28,7 +28,7 @@ export default async function Page({
       }}
       // Only there for the search box.
       hiddenColumns={["classTeacherNames"]}
-      columnOrder={["className", "code", "session", "classTeachers"]}
+      columnOrder={["className", "code", "session", "courseFee", "admissionFee", "classTeachers"]}
       searchParams={await searchParams}
     />
   )

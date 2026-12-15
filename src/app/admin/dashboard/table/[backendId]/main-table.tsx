@@ -13,6 +13,7 @@ import { CreateRecordDialog, type CopiedField, type PickExistingConfig } from ".
 import { UpdateRecordDialog } from "./update-record-dialog"
 import { PromoteDialog, type PromoteConfig } from "./promote-dialog"
 import { AssigneesCell, type AssigneesConfig } from "./assignees-cell"
+import { FeeDialog, type FeeUpdateConfig } from "./fee-dialog"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -60,6 +61,8 @@ export interface CombinedForms {
   // out from it for the signed-in user.
   ownerOnly?: string[]
   formHidden?: string[]
+  // Fields the Edit form never shows - changed elsewhere (e.g. discounts, by "Fee").
+  updateHidden?: string[]
 }
 
 export function MainTable({
@@ -72,7 +75,10 @@ export function MainTable({
   combined,
   promote,
   assignees,
+  feeUpdate,
 }: {
+  // A "Fee" button beside Edit on every card - see FeeDialog.
+  feeUpdate?: FeeUpdateConfig
   // A "Promote" button for the ticked rows (student class details): new
   // enrollments in a picked class - see PromoteDialog.
   promote?: PromoteConfig
@@ -253,7 +259,8 @@ export function MainTable({
                   )}
                 </div>
                 {columns.length > 0 && (
-                  <div className="shrink-0">
+                  <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
+                    {feeUpdate && <FeeDialog config={feeUpdate} row={row} />}
                     <UpdateRecordDialog
                       backendId={backendId}
                       row={row}
@@ -261,7 +268,7 @@ export function MainTable({
                       queryId={combined?.updateQueryId}
                       title={combined?.updateTitle}
                       copied={combined?.copied}
-                      hidden={combined?.formHidden}
+                      hidden={[...(combined?.formHidden ?? []), ...(combined?.updateHidden ?? [])]}
                     />
                   </div>
                 )}

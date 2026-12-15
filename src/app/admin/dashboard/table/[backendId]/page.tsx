@@ -14,6 +14,7 @@ import { describeTable } from "@/lib/query/table-meta"
 import { parseFilterParam } from "./filter-param"
 import { EnumTabs } from "./enum-tabs"
 import type { PromoteConfig } from "./promote-dialog"
+import type { FeeUpdateConfig } from "./fee-dialog"
 
 // Rows/columns are still fetched server-side straight from
 // sort/limit/page/filter in the URL (pagination below stays plain
@@ -110,8 +111,11 @@ export async function ChunkTable({
   combined,
   tabs,
   promote,
+  feeUpdate,
   searchParams,
 }: {
+  // A "Fee" button on each card for the owner (see FeeDialog); no one else gets it.
+  feeUpdate?: FeeUpdateConfig
   // See MainTable's own promote.
   promote?: PromoteConfig
   // One tab per value of an enum column (plus "All") above the table, each
@@ -304,6 +308,7 @@ export async function ChunkTable({
             ownColumns={filterColumns}
             distinctQueryId={distinctQueryId}
             promote={promote}
+            feeUpdate={isOwner ? feeUpdate : undefined}
             combined={combined && { ...combined, formHidden: isOwner ? [] : (combined.ownerOnly ?? []) }}
             assignees={isOwner && ownerRequestName ? assignees : undefined}
           />

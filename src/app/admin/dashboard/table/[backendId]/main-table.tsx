@@ -55,6 +55,11 @@ export interface CombinedForms {
   // Fields filled from the row a foreign key points at, shown locked in
   // both forms - e.g. the session from the picked class.
   copied?: CopiedField[]
+  // Fields only the owner may fill in (e.g. a student's discount) - left
+  // out of both forms for anyone else. formHidden is what page.tsx works
+  // out from it for the signed-in user.
+  ownerOnly?: string[]
+  formHidden?: string[]
 }
 
 export function MainTable({
@@ -161,6 +166,7 @@ export function MainTable({
             title={combined?.createTitle}
             pickExisting={combined?.pickExisting}
             copied={combined?.copied}
+            hidden={combined?.formHidden}
           />
         </div>
       </div>
@@ -220,7 +226,7 @@ export function MainTable({
             assignees?.column === column ? (
               <AssigneesCell row={row} config={assignees} />
             ) : (
-              formatCellValue(fieldDataTypes[column], row[column]) || <span className="text-admin-muted">—</span>
+              formatCellValue(fieldDataTypes[column], row[column], column) || <span className="text-admin-muted">—</span>
             )
           return (
             <div
@@ -255,6 +261,7 @@ export function MainTable({
                       queryId={combined?.updateQueryId}
                       title={combined?.updateTitle}
                       copied={combined?.copied}
+                      hidden={combined?.formHidden}
                     />
                   </div>
                 )}

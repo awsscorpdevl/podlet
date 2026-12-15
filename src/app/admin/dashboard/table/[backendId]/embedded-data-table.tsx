@@ -233,7 +233,7 @@ export function EmbeddedDataTable({
                     {renderedColumns.map((column) => (
                       <span key={column} className="contents">
                         <span className="text-xs text-admin-muted">{column}</span>
-                        <span className="truncate text-admin-text">{formatCellValue(fieldDataTypes[column], row[column])}</span>
+                        <span className="truncate text-admin-text">{formatCellValue(fieldDataTypes[column], row[column], column)}</span>
                       </span>
                     ))}
                   </button>
@@ -307,7 +307,7 @@ export function EmbeddedDataTable({
                       onClick={() => selection && rowValue && toggleRow(rowValue)}
                       className={`whitespace-nowrap px-3 py-2 text-admin-text ${selection ? "cursor-pointer" : ""}`}
                     >
-                      {formatCellValue(fieldDataTypes[column], row[column])}
+                      {formatCellValue(fieldDataTypes[column], row[column], column)}
                     </td>
                   ))}
                   {columns.length > 0 && (

@@ -57,9 +57,12 @@ export function UpdateRecordDialog({
   queryId,
   title,
   copied = NO_COPIED,
+  hidden = NO_HIDDEN,
 }: {
   backendId: string
   row: Record<string, unknown>
+  // Columns left out of the form (never sent, so left as they are).
+  hidden?: string[]
   onUpdated?: () => void
   // The button's text.
   label?: string
@@ -155,7 +158,7 @@ export function UpdateRecordDialog({
   // no current value worth showing (it was never in "row" to begin
   // with, since GET's own SELECT already left it out), so there's
   // nothing sensible to prefill an input with.
-  const visibleColumns = metadata?.columns.filter((column) => canReadField(column.column) && !column.ignoreInUpdate) ?? []
+  const visibleColumns = metadata?.columns.filter((column) => canReadField(column.column) && !column.ignoreInUpdate && !hidden.includes(column.column)) ?? []
   const primaryKeyColumn = visibleColumns.find((column) => column.keyType === "primary")
   const rowId = primaryKeyColumn ? rowValue(primaryKeyColumn.column) : ""
   // What the form shows: not the row's own id (it can't change, and means
@@ -419,3 +422,4 @@ export function UpdateRecordDialog({
 }
 
 const NO_COPIED: CopiedField[] = []
+const NO_HIDDEN: string[] = []

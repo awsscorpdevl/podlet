@@ -31,6 +31,12 @@ export default async function Page({
         "className",
         "classCode",
         "session",
+        "courseFee",
+        "discountOnFee",
+        "courseFeeAfterDiscount",
+        "admissionFee",
+        "discountOnAdmissionFee",
+        "admissionFeeAfterDiscount",
         "gender",
         "caste",
         "dateOfBirth",
@@ -49,6 +55,8 @@ export default async function Page({
         updateTitle: "Edit student enrollment",
         // The session is always the class's - filled in, not typed.
         copied: [{ field: "session", from: "courseId", column: "session" }],
+        // Only the owner gives a discount; teachers just see it on the card.
+        ownerOnly: ["discountOnFee", "discountOnAdmissionFee"],
         // Create: pick the class first, then every student is listed
         // (search, scrolls for more) with the ones already in that class
         // marked; tapping any other adds them to it. "New student" opens

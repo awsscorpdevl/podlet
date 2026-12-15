@@ -10,6 +10,7 @@ import { getPool } from "@/lib/db/pool"
 // item of a SELECT list:
 //   "S"."caste",              ->  NULL::"Students_caste_enum" AS "caste",
 //   "AC"."code" AS "classCode" ->  NULL::text AS "classCode"
+//   ("AC"."courseFee" - "SC"."discountOnFee") AS "net"  ->  NULL::integer AS "net"
 // Anywhere else (a WHERE, a JOIN ... ON, inside a function) it's left as it
 // is, so such a statement still fails exactly as before. It only ever
 // hides values - nothing the role couldn't read before is shown.
@@ -42,6 +43,12 @@ export async function maskUnreadableColumns(
     const hidden = await pending
     for (const [column, type] of hidden) {
       const ref = `"${escapeRegex(alias)}"\\."${escapeRegex(column)}"`
+      // A worked-out value using it, in brackets and named:
+      //   ("AC"."courseFee" - "SC"."discountOnFee") AS "x"  ->  NULL::type AS "x"
+      result = result.replace(new RegExp(`\\([^(),]*${ref}[^(),]*\\)\\s+AS\\s+"([^"]+)"`, "g"), (_match, name: string) => {
+        masked.add(name)
+        return `NULL::${type} AS "${name}"`
+      })
       // Already named:  "S"."caste" AS "x"  ->  NULL::type AS "x"
       result = result.replace(new RegExp(`${ref}\\s+AS\\s+"([^"]+)"`, "g"), (_match, name: string) => {
         masked.add(name)

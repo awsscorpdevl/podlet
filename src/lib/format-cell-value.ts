@@ -42,11 +42,22 @@ export function formatDateTime(date: Date): string {
 
 // Dates as DD-Mon-YYYY (05-Jan-2022) and timestamps as DD-Mon-YYYY hh:mm AM/PM,
 // whatever the browser's locale.
-export function formatCellValue(dataType: string | undefined, raw: unknown): string {
+/** A money column, by its name: courseFee, discountOnFee, courseFeeAfterDiscount... */
+export function isFeeColumn(column: string): boolean {
+  return /(^fee|Fee)(?![a-z])/.test(column)
+}
+
+const RUPEES = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 })
+
+// Pass the column's name to get fees as "₹9,000" (Indian digit grouping).
+export function formatCellValue(dataType: string | undefined, raw: unknown, column?: string): string {
   if (raw === null || raw === undefined) {
     return ""
   }
   const text = String(raw)
+  if (column && isFeeColumn(column) && text.trim() !== "" && Number.isFinite(Number(text))) {
+    return RUPEES.format(Number(text))
+  }
   // Read straight off the "YYYY-MM-DD" text, so no timezone can move it to another day.
   if (dataType === "date") {
     const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(text)

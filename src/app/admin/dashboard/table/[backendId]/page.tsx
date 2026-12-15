@@ -304,7 +304,7 @@ export async function ChunkTable({
             ownColumns={filterColumns}
             distinctQueryId={distinctQueryId}
             promote={promote}
-            combined={combined}
+            combined={combined && { ...combined, formHidden: isOwner ? [] : (combined.ownerOnly ?? []) }}
             assignees={isOwner && ownerRequestName ? assignees : undefined}
           />
         </QueryProvider>

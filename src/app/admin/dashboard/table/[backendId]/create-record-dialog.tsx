@@ -56,9 +56,12 @@ export function CreateRecordDialog({
   title,
   pickExisting,
   copied = NO_COPIED,
+  hidden = NO_HIDDEN,
 }: {
   backendId: string
   onCreated?: () => void
+  // Columns left out of the form (and so not sent - the query's default applies).
+  hidden?: string[]
   alsoFrom?: string[]
   queryId?: string
   // The dialog's heading, e.g. "New student enrollment" (default: the table).
@@ -159,7 +162,7 @@ export function CreateRecordDialog({
       // to agree ("false", not "") or an unchanged toggle would silently
       // send an empty string instead of a real boolean value.
       const fields = Object.fromEntries(
-        metadata.columns.map((column) => [
+        metadata.columns.filter((column) => !hidden.includes(column.column)).map((column) => [
           column.column,
           filled[column.column] ?? (column.dataType === "boolean" ? "false" : ""),
         ])
@@ -191,7 +194,7 @@ export function CreateRecordDialog({
   // nothing useful for this dialog to collect - showing an input for it
   // would just be lying about what the user's input will do.
   const visibleColumns = orderColumns(
-    metadata.columns.filter((column) => !column.ignoreInCreate),
+    metadata.columns.filter((column) => !column.ignoreInCreate && !hidden.includes(column.column)),
     (column) => column.column
   )
 
@@ -316,6 +319,7 @@ export function CreateRecordDialog({
 }
 
 const NO_COPIED: CopiedField[] = []
+const NO_HIDDEN: string[] = []
 
 const definedOnly = (values: Record<string, string | undefined>) =>
   Object.fromEntries(Object.entries(values).filter((entry): entry is [string, string] => entry[1] !== undefined))

@@ -129,7 +129,8 @@ export function AppSidebar({
               url: "#",
               icon: <TableIcon />,
               isActive: true,
-              items: TABLES,
+              // Documents (ID cards, certificates...) are the owner's for now.
+              items: isOwner ? [...TABLES, { title: "Documents", url: "/admin/dashboard/documents" }] : TABLES,
             },
           ]}
         />

@@ -94,6 +94,9 @@ export default async function Page({
           { field: "discountOnAdmissionFee", feeColumn: "admissionFee", label: "Admission fee" },
         ],
       }}
+      // Tick students, then "Print document": an ID card, fee receipt… designed
+      // on this list in Documents (owner only).
+      printDocuments
       searchParams={await searchParams}
     />
   )

@@ -14,6 +14,7 @@ import { UpdateRecordDialog } from "./update-record-dialog"
 import { PromoteDialog, type PromoteConfig } from "./promote-dialog"
 import { AssigneesCell, type AssigneesConfig } from "./assignees-cell"
 import { FeeDialog, type FeeUpdateConfig } from "./fee-dialog"
+import { PrintDocumentsDialog, type PrintDocumentsConfig } from "./print-documents-dialog"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -76,7 +77,10 @@ export function MainTable({
   promote,
   assignees,
   feeUpdate,
+  printDocuments,
 }: {
+  // A "Print document" button for the ticked rows - see PrintDocumentsDialog.
+  printDocuments?: PrintDocumentsConfig
   // A "Fee" button beside Edit on every card - see FeeDialog.
   feeUpdate?: FeeUpdateConfig
   // A "Promote" button for the ticked rows (student class details): new
@@ -123,7 +127,7 @@ export function MainTable({
   // Promoting creates rows of this table, through its bulk-create.
   const canPromote =
     Boolean(promote) && metadata?.permissions?.canCreate !== false && Boolean(metadata?.bulkQueries?.["bulk-create"])
-  const selectable = canDelete || canPromote
+  const selectable = canDelete || canPromote || Boolean(printDocuments)
   const rowValueOf = (row: Record<string, unknown>) => (rowIdentityKey ? String(row[rowIdentityKey] ?? "") : "")
   const pageValues = rows.map(rowValueOf).filter(Boolean)
   const wholePageChecked = pageValues.length > 0 && pageValues.every((value) => checkedValues.has(value))
@@ -152,6 +156,7 @@ export function MainTable({
               }}
             />
           )}
+          {printDocuments && <PrintDocumentsDialog config={printDocuments} rows={selectedRows} />}
           {canDelete && (
             <Button
               type="button"

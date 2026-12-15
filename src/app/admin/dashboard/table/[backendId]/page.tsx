@@ -112,8 +112,12 @@ export async function ChunkTable({
   tabs,
   promote,
   feeUpdate,
+  printDocuments,
   searchParams,
 }: {
+  // "Print document" for the owner: the ticked rows, with a document
+  // designed on this list query (Documents). No one else gets it.
+  printDocuments?: boolean
   // A "Fee" button on each card for the owner (see FeeDialog); no one else gets it.
   feeUpdate?: FeeUpdateConfig
   // See MainTable's own promote.
@@ -309,6 +313,7 @@ export async function ChunkTable({
             distinctQueryId={distinctQueryId}
             promote={promote}
             feeUpdate={isOwner ? feeUpdate : undefined}
+            printDocuments={isOwner && printDocuments ? { sourceQueryId: listQueryId, userId: session.userId } : undefined}
             combined={combined && { ...combined, formHidden: isOwner ? [] : (combined.ownerOnly ?? []) }}
             assignees={isOwner && ownerRequestName ? assignees : undefined}
           />

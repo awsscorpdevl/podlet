@@ -1,4 +1,4 @@
-import { QueryProvider } from "@/app/admin/dashboard/table/[backendId]/query-provider"
+import { QueryProvider } from "@/app/admin/dashboard/_table/query-provider"
 import { ScopesManager } from "./scopes-manager"
 
 // Team -> Scopes: which rows of a root table each user gets while acting as

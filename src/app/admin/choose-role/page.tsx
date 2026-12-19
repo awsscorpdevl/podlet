@@ -1,7 +1,9 @@
-import { cookies } from "next/headers"
-import { redirect } from "next/navigation"
-import { SESSION_COOKIE_NAME, SessionStoreUnavailableError, getSession } from "@/lib/auth/session"
-import { listMyRoles } from "@/lib/rbac/my-roles"
+"use client"
+
+import { useEffect, useState } from "react"
+import { useRouter } from "next/navigation"
+import { Loader2Icon } from "lucide-react"
+import { fetchSession, isOwner, signinUrl, type SessionUser } from "@/lib/session"
 import { RolePicker } from "./role-picker"
 
 // /admin/choose-role: a member with more than one role (e.g. class teacher
@@ -9,20 +11,35 @@ import { RolePicker } from "./role-picker"
 // right now - every page then shows only that role's tables and rows, so
 // the two are never mixed on one screen. AdminShell sends them here until
 // they've picked; the "Working as" button brings them back to switch.
-export default async function Page() {
-  const sessionId = (await cookies()).get(SESSION_COOKIE_NAME)?.value
-  const session = sessionId
-    ? await getSession(sessionId).catch((error) => {
-        if (error instanceof SessionStoreUnavailableError) return null
-        throw error
-      })
-    : null
-  if (!session) redirect("/admin/auth/access-control/signin")
-  if (session.userAccountType === "owner") redirect("/admin/dashboard")
+export default function Page() {
+  const router = useRouter()
+  const [user, setUser] = useState<SessionUser | null>(null)
+  const [problem, setProblem] = useState<string | null>(null)
 
-  const roles = await listMyRoles(session.userId)
-  if (roles.length === 1 && !session.activeRole) redirect("/admin/dashboard")
-  const current = roles.some((role) => role.name === session.activeRole) ? (session.activeRole ?? null) : null
+  useEffect(() => {
+    fetchSession()
+      .then((found) => {
+        if (!found) router.replace(signinUrl())
+        else if (isOwner(found)) router.replace("/admin/dashboard")
+        else if (found.roles.length === 1 && !found.activeRole) router.replace("/admin/dashboard")
+        else setUser(found)
+      })
+      .catch((error) => setProblem(error instanceof Error ? error.message : "Something went wrong."))
+  }, [router])
+
+  if (problem) {
+    return <p className="flex min-h-svh items-center justify-center bg-admin-bg px-4 text-sm text-admin-text">{problem}</p>
+  }
+  if (!user) {
+    return (
+      <div className="flex min-h-svh items-center justify-center bg-admin-bg" aria-busy>
+        <Loader2Icon aria-label="Loading" className="size-6 animate-spin text-admin-muted" />
+      </div>
+    )
+  }
+
+  const roles = user.roles
+  const current = user.activeRole
 
   return (
     <div className="flex min-h-svh items-start justify-center bg-admin-bg px-4 py-10 sm:items-center">

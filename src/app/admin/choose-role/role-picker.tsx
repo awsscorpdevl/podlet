@@ -3,7 +3,7 @@
 import { useState } from "react"
 import Link from "next/link"
 import { CheckIcon, ChevronRightIcon, Loader2Icon } from "lucide-react"
-import type { MyRole } from "@/lib/rbac/my-roles"
+import type { MyRole } from "@/lib/session"
 
 // One big card per role, what it covers listed on it. Tapping one saves it
 // as the role to work as, then reloads the whole app into it - nothing from

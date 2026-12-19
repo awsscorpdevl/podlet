@@ -1,61 +1,92 @@
-import { cookies } from "next/headers"
+"use client"
+
+import { useEffect, useState } from "react"
 import Link from "next/link"
-import { redirect } from "next/navigation"
-import { ArrowLeftRightIcon } from "lucide-react"
-import { myRoleNames, roleLabel } from "@/lib/rbac/my-roles"
-import { SESSION_COOKIE_NAME, SessionStoreUnavailableError, getSession } from "@/lib/auth/session"
+import { useRouter } from "next/navigation"
+import { ArrowLeftRightIcon, Loader2Icon } from "lucide-react"
 import { AppSidebar } from "@/components/app-sidebar"
 import { Separator } from "@/components/ui/separator"
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar"
+import {
+  SessionProvider,
+  SessionUnavailableError,
+  fetchSession,
+  isOwner,
+  mustPickRole,
+  signinUrl,
+  type SessionUser,
+} from "@/lib/session"
 
-// The one sidebar shell, shared by every /admin/** layout that needs
-// it (dashboard/layout.tsx, auth/access-management/layout.tsx) - a
-// page previously only saw this chrome if it happened to live under
-// /admin/dashboard/**; anything outside that tree (e.g. the user-
-// management table under /admin/auth/access-management/) got no
-// sidebar at all, since Next.js layouts only cascade to their own
-// route subtree. Each caller just renders <AdminShell>{children}
-// </AdminShell> instead of duplicating this.
+// The one sidebar shell, shared by every /admin/** layout that needs it
+// (dashboard/layout.tsx, auth/access-management/layout.tsx).
 //
-// Also where the session is authoritatively checked for whichever
-// subtree renders this - proxy.ts's own check upstream is deliberately
-// just optimistic cookie-presence routing, not this. A page nested
-// under a caller of this shell that still does its own getSession()
-// check too (e.g. table/[backendId]/page.tsx) is now redundant, not
-// wrong - this shell already guarantees a session by the time any
-// child renders.
+// Also where sign-in is checked, in the browser: podlet is a static site, so
+// it asks podlet-backend who is signed in (fetchSession) once per page load.
+// Nobody: off to sign in, coming back here after. Every page under the
+// shell gets the user from useSession() - nothing renders before it's known.
+// (The backend checks the session again on every request anyway - this is
+// only about what to show.)
 //
 // Also where a member with more than one role is held to ONE at a time: no
 // role picked yet (or one they've lost) sends them to /admin/choose-role;
 // otherwise the picked role shows in the sidebar and the top bar, with a way
 // to switch. Members with one role and the owner never see any of it.
-export async function AdminShell({ children }: { children: React.ReactNode }) {
-  const cookieStore = await cookies()
-  const sessionId = cookieStore.get(SESSION_COOKIE_NAME)?.value
+export function AdminShell({ children }: { children: React.ReactNode }) {
+  const router = useRouter()
+  const [user, setUser] = useState<SessionUser | null>(null)
+  const [problem, setProblem] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
 
-  const session = sessionId
-    ? await getSession(sessionId).catch((error) => {
-        if (error instanceof SessionStoreUnavailableError) return null
-        throw error
+  useEffect(() => {
+    let cancelled = false
+    fetchSession()
+      .then((found) => {
+        if (cancelled) return
+        if (!found) router.replace(signinUrl())
+        else if (mustPickRole(found)) router.replace("/admin/choose-role")
+        else setUser(found)
       })
-    : null
-
-  if (!session) {
-    redirect("/admin/auth/access-control/signin")
-  }
-
-  let workingAs: string | null = null
-  if (session.userAccountType !== "owner") {
-    const roles = await myRoleNames(session.userId)
-    if (roles.length > 1) {
-      if (!session.activeRole || !roles.includes(session.activeRole)) redirect("/admin/choose-role")
-      workingAs = roleLabel(session.activeRole)
+      .catch((error) => {
+        if (!cancelled)
+          setProblem(error instanceof SessionUnavailableError ? error.message : "Something went wrong. Try again.")
+      })
+    return () => {
+      cancelled = true
     }
+  }, [router, attempt])
+
+  if (problem) {
+    return (
+      <div className="flex min-h-svh flex-col items-center justify-center gap-3 bg-admin-bg px-4 text-center">
+        <p className="max-w-sm text-sm text-admin-text">{problem}</p>
+        <button
+          type="button"
+          onClick={() => {
+            setProblem(null)
+            setAttempt((n) => n + 1)
+          }}
+          className="rounded-md border border-admin-border bg-admin-surface px-3 py-1.5 text-sm text-admin-text hover:bg-admin-surface-soft"
+        >
+          Try again
+        </button>
+      </div>
+    )
   }
+
+  if (!user) {
+    return (
+      <div className="flex min-h-svh items-center justify-center bg-admin-bg" aria-busy>
+        <Loader2Icon aria-label="Loading" className="size-6 animate-spin text-admin-muted" />
+      </div>
+    )
+  }
+
+  const workingAs = user.workingAs
 
   return (
+    <SessionProvider value={user}>
     <SidebarProvider>
-      <AppSidebar email={session.email} isOwner={session.userAccountType === "owner"} workingAs={workingAs} />
+      <AppSidebar email={user.email} isOwner={isOwner(user)} workingAs={workingAs} />
       {/* SidebarProvider's own wrapper is a row flex container (sidebar
           beside this inset) - as a plain flex-1 row item, SidebarInset
           would default to min-width:auto and stretch to fit a wide
@@ -81,5 +112,6 @@ export async function AdminShell({ children }: { children: React.ReactNode }) {
         <div className="flex min-w-0 flex-1 flex-col">{children}</div>
       </SidebarInset>
     </SidebarProvider>
+    </SessionProvider>
   )
 }

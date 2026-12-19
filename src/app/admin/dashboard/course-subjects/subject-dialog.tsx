@@ -11,7 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { AssigneesPanel, type Assignee } from "../table/[backendId]/assignees-cell"
+import { AssigneesPanel, type Assignee } from "@/app/admin/dashboard/_table/assignees-cell"
 import { type CourseSubject, deleteLinks } from "./data"
 
 // What tapping a subject chip on the board opens: that subject in that

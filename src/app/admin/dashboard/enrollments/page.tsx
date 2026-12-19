@@ -1,4 +1,6 @@
-import { ChunkTable } from "../table/[backendId]/page"
+"use client"
+
+import { ChunkTable } from "@/app/admin/dashboard/_table/chunk-table"
 
 // Tables -> Enrollments: every enrollment (a student in a course) with the
 // student's and the course's details joined in - enrollments'
@@ -7,11 +9,7 @@ import { ChunkTable } from "../table/[backendId]/page"
 // a tab per session and "Promote". For a member it
 // runs inside their group role, so without read permission on Students /
 // Courses the whole request is refused and that's what the page shows.
-export default async function Page({
-  searchParams,
-}: {
-  searchParams: Promise<{ sort?: string; limit?: string; page?: string; filter?: string; search?: string }>
-}) {
+export default function Page() {
   return (
     <ChunkTable
       backendId="enrollments"
@@ -97,7 +95,6 @@ export default async function Page({
       // Tick students, then "Print document": an ID card, fee receipt… designed
       // on this list in Documents (owner only).
       printDocuments
-      searchParams={await searchParams}
     />
   )
 }

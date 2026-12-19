@@ -1,36 +1,47 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# podlet
 
-## Getting Started
+The school's website and admin portal - a **static site** (Next.js static
+export). It has no server code of its own: everything that needs one (sign-in,
+sessions, queries, uploads) is in **podlet-backend**, which runs per school in
+the cluster (e.g. `https://api.welkinpublicschool.com`).
 
-First, run the development server:
+The browser always calls `/api/...` on this same site; the host forwards those
+requests to podlet-backend. So the sign-in cookie stays first-party and there's
+no CORS to set up.
+
+## Develop
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+pnpm install
+pnpm dev            # http://localhost:3001, /api/* forwarded to the backend
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+`PODLET_BACKEND_URL` picks the backend (default `https://api.welkinpublicschool.com`),
+e.g. `PODLET_BACKEND_URL=http://localhost:8080 pnpm dev` for a local podlet-backend.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Build and deploy (Netlify)
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+pnpm build          # writes out/, including out/_redirects
+```
 
-## Learn More
+Drop the **`out/`** folder on Netlify (app.netlify.com/drop, or the site's
+Deploys page). Nothing else to set up - `out/_redirects` already:
 
-To learn more about Next.js, take a look at the following resources:
+- forwards `/api/*` to the backend (as a proxy, so the address bar stays on
+  the site),
+- sends old addresses to their new ones.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Build with `PODLET_BACKEND_URL=...` to point a copy at another backend.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Addresses that carry an id
 
-## Deploy on Vercel
+A static site has one page per address, so ids are query parameters:
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+| Page | Address |
+| --- | --- |
+| Any table | `/admin/dashboard/table/?t=<table>` |
+| Design a document | `/admin/dashboard/documents/edit/?id=<id>` |
+| Print a document | `/admin/dashboard/documents/print/?id=<id>` |
+| Try a query | `/admin/dashboard/query/?b=<table>&r=<request>` |
+| Bulk upload | `/admin/dashboard/bulk-upload/?b=<table>&r=<request>` |

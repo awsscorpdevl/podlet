@@ -7,9 +7,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { FilePlus2, Pencil, Printer } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
-import { INPUT_CLASS } from "../table/[backendId]/create-record-dialog"
+import { INPUT_CLASS } from "@/app/admin/dashboard/_table/create-record-dialog"
 import { createTemplate, fetchTemplates, setTemplateActive } from "./document-data"
 import { DOCUMENT_SOURCES, KINDS, SIZES, kindLabel, sourceOf } from "./document-model"
+import { editHref, printHref } from "./owner-session"
 
 // Every document template as a card - Design / Print - plus "New document".
 export function DocumentsList({ userId }: { userId: string }) {
@@ -47,11 +48,11 @@ export function DocumentsList({ userId }: { userId: string }) {
               {!template.isActive && <div className="mt-1 text-xs font-medium text-destructive">Hidden</div>}
             </div>
             <div className="mt-auto flex flex-wrap gap-2">
-              <Button size="sm" variant="outline" nativeButton={false} render={<Link href={`/admin/dashboard/documents/${template.id}`} />}>
+              <Button size="sm" variant="outline" nativeButton={false} render={<Link href={editHref(template.id)} />}>
                 <Pencil aria-hidden className="size-3.5" />
                 Design
               </Button>
-              <Button size="sm" nativeButton={false} render={<Link href={`/admin/dashboard/documents/${template.id}/print`} />}>
+              <Button size="sm" nativeButton={false} render={<Link href={printHref(template.id)} />}>
                 <Printer aria-hidden className="size-3.5" />
                 Print
               </Button>
@@ -101,7 +102,7 @@ function NewDocumentDialog({ userId }: { userId: string }) {
         createdBy: userId,
       })
       if (!id) throw new Error("Created, but no id came back - reload the page.")
-      router.push(`/admin/dashboard/documents/${id}`)
+      router.push(editHref(id))
     } catch (err) {
       setError(err instanceof Error ? err.message : "Request failed")
       setSubmitting(false)

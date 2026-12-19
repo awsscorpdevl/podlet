@@ -1,13 +1,11 @@
-import { ChunkTable } from "../table/[backendId]/page"
+"use client"
+
+import { ChunkTable } from "@/app/admin/dashboard/_table/chunk-table"
 
 // Tables -> Courses: the courses table (search, filters, sort, pages,
 // create/update/delete) with a tab per session above it - "All", then one
 // per value of the session enum, each showing only that session's courses.
-export default async function Page({
-  searchParams,
-}: {
-  searchParams: Promise<{ sort?: string; limit?: string; page?: string; filter?: string; search?: string }>
-}) {
+export default function Page() {
   return (
     <ChunkTable
       backendId="courses"
@@ -29,7 +27,6 @@ export default async function Page({
       // Only there for the search box.
       hiddenColumns={["classTeacherNames"]}
       columnOrder={["className", "code", "session", "courseFee", "admissionFee", "classTeachers"]}
-      searchParams={await searchParams}
     />
   )
 }

@@ -1,6 +1,6 @@
 import { callQuery } from "@/lib/query/client"
-import { escapeConditionLiteral } from "../table/[backendId]/client-conditions"
-import type { Assignee } from "../table/[backendId]/assignees-cell"
+import { escapeConditionLiteral } from "@/app/admin/dashboard/_table/client-conditions"
+import type { Assignee } from "@/app/admin/dashboard/_table/assignees-cell"
 
 // Courses, subjects and the links between them (CourseSubjects - a
 // many-to-many table), read and written through their generated backend

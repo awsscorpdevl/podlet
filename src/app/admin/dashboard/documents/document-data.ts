@@ -1,7 +1,7 @@
 "use client"
 
 import { callQuery } from "@/lib/query/client"
-import { buildClientConditions, escapeConditionLiteral } from "../table/[backendId]/client-conditions"
+import { buildClientConditions, escapeConditionLiteral } from "@/app/admin/dashboard/_table/client-conditions"
 import { toTemplate, type DocElement, type DocSource, type DocTemplate } from "./document-model"
 
 // The few reads/writes the document pages make - all through the generated

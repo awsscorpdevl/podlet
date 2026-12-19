@@ -26,12 +26,12 @@ import {
 // the admin table UI has actually been built and tested against this
 // session. Swap for a fetched list once that page exists.
 const TABLES = [
-  // { title: "Students", url: "/admin/dashboard/table/students" },
-  // { title: "Enrollments (plain)", url: "/admin/dashboard/table/enrollments" },
+  // { title: "Students", url: "/admin/dashboard/table?t=students" },
+  // { title: "Enrollments (plain)", url: "/admin/dashboard/table?t=enrollments" },
   // Its own page: the table with a tab per session.
   { title: "Courses", url: "/admin/dashboard/courses" },
   // Temporary - Excel upload of new students, each placed in a course.
-  // { title: "Students + course upload", url: "/admin/dashboard/bulk-upload/students/create-with-class" },
+  // { title: "Students + course upload", url: "/admin/dashboard/bulk-upload?b=students&r=create-with-class" },
   // Enrollments joined with student + course details.
   { title: "Enrollments", url: "/admin/dashboard/enrollments" },
   // Which subjects each course teaches (many-to-many), with a tab per session.
@@ -42,7 +42,7 @@ const TABLES = [
 // "Tables" dashboard group since they're about who-can-access-what
 // rather than app data, same reasoning that already put "Users" here.
 const TEAM_TABLES = [
-  { title: "Users", url: "/admin/dashboard/table/user" },
+  { title: "Users", url: "/admin/dashboard/table?t=user" },
   // "Scopes" (/admin/auth/access-management/scopes) is hidden from the menu:
   // class teachers are assigned from the Courses table instead. The page
   // still works by its URL.

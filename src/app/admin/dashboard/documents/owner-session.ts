@@ -1,19 +1,16 @@
-import { cookies } from "next/headers"
-import { redirect } from "next/navigation"
-import { SESSION_COOKIE_NAME, SessionStoreUnavailableError, getSession } from "@/lib/auth/session"
+"use client"
+
+import { isOwner, useSession } from "@/lib/session"
 
 // The document pages are the owner's: designing, and for now printing too
 // (a member's role has no grants on DocumentTemplates / DocumentPrints).
-export async function documentSession(): Promise<{ userId: string; isOwner: boolean }> {
-  const sessionId = (await cookies()).get(SESSION_COOKIE_NAME)?.value
-  const session = sessionId
-    ? await getSession(sessionId).catch((error) => {
-        if (error instanceof SessionStoreUnavailableError) return null
-        throw error
-      })
-    : null
-  if (!session) redirect("/admin/auth/access-control/signin")
-  return { userId: session.userId, isOwner: session.userAccountType === "owner" }
+export function useDocumentSession(): { userId: string; isOwner: boolean } {
+  const user = useSession()
+  return { userId: user.id, isOwner: isOwner(user) }
 }
 
 export const OWNER_ONLY_MESSAGE = "Only the school's owner account can design and print documents for now."
+
+/** Where one document is designed / printed (the id is in "?id=" - a static site has no page per id). */
+export const editHref = (id: string) => `/admin/dashboard/documents/edit?id=${encodeURIComponent(id)}`
+export const printHref = (id: string) => `/admin/dashboard/documents/print?id=${encodeURIComponent(id)}`

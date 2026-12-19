@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
-import { Suspense, useState } from "react"
+import { Suspense, useEffect, useState } from "react"
 import { Loader2, LogIn } from "lucide-react"
 import { AuthFormHeader } from "@/components/auth/auth-form-header"
 import { AuthServerError } from "@/components/auth/auth-server-error"
@@ -11,8 +11,9 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { cn } from "cn"
+import { fetchSession } from "@/lib/session"
 
-// "rd" came off proxy.ts's own redirect (the protected page a signed-
+// "rd" came off AdminShell's own redirect (the protected page a signed-
 // out visitor actually wanted) and is attacker-controllable client
 // input - only ever follow it back into "/admin/dashboard" itself, not
 // an absolute URL or a protocol-relative "//evil.com" one, which is
@@ -43,6 +44,15 @@ function SigninForm() {
   const [password, setPassword] = useState("")
   const [loading, setLoading] = useState(false)
   const [serverError, setServerError] = useState<string | null>(null)
+
+  // Already signed in: straight on to where they were going.
+  useEffect(() => {
+    fetchSession()
+      .then((user) => {
+        if (user) router.replace(sanitizeRedirectTarget(searchParams.get("rd")))
+      })
+      .catch(() => undefined)
+  }, [router, searchParams])
 
   const onSubmit = async (event: React.FormEvent) => {
     event.preventDefault()
